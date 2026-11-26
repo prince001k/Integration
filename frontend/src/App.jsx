@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
-import { Send, X, AlertCircle, MessageCircle, Heart, Video, Bell, Activity, Globe, Smartphone, Zap, Tag, User, Flag, ChevronDown, Sparkles, TriangleAlert, Calendar as CalendarIcon, Settings, LogOut, Search, Paperclip, Image, Filter, Menu } from 'lucide-react';
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Send, X, AlertCircle, MessageCircle, Heart, Video, Bell, Activity, Globe, Smartphone, Zap, Tag, User, Flag, ChevronDown, Sparkles, TriangleAlert, Calendar as CalendarIcon, Settings, LogOut, Search, Paperclip, Image, Filter, Menu, AtSign } from 'lucide-react';
 import io from 'socket.io-client';
 import Dashboard from './Dashboard';
 import CalendarTab from './CalendarTab';
 import SettingsTab from './SettingsTab';
-import IntegrationsTab from './IntegrationsTab';
+import MentionsTab from './MentionsTab';
 
 // Reads from .env (local) or .env.production (GitHub Pages build)
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
@@ -21,10 +21,10 @@ const authenticatedFetch = async (url, options = {}) => {
   return fetch(url, { ...options, headers });
 };
 
-// â”€â”€â”€ Shared parser for encoded message tags â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Shared parser for encoded message tags ───────────────────────────────────
 // Text format stored in DB:
 //   [Comment]: <comment> |||LINK|||<permalink>|||IMAGE|||<thumbnailUrl>|||AVATAR|||<avatarUrl>
-// Each section is optional. Always strip tags in reverse order (AVATAR last appended â†’ strip first).
+// Each section is optional. Always strip tags in reverse order (AVATAR last appended → strip first).
 function parseMessageTags(rawText) {
   let text = rawText || '';
   let avatar = null;
@@ -74,37 +74,54 @@ function friendlyName(name) {
   if (/^IG User\s+\d+/.test(name)) return 'Instagram Customer';
   return name;
 }
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─────────────────────────────────────────────────────────────────────────────
 
-// Sentiment badge helper
+// Sentiment badge helper (clean monochrome + semantic dot, no emojis)
 function SentimentBadge({ sentiment }) {
   if (!sentiment || sentiment === 'neutral') return null;
   const cfg = {
-    positive: { label: 'ðŸ˜Š Positive', cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
-    negative: { label: 'ðŸ˜Ÿ Negative', cls: 'bg-rose-100 text-rose-700 border-rose-200' },
+    positive: { label: 'Positive', dot: 'bg-emerald-500', cls: 'bg-emerald-50/80 text-emerald-700 border-emerald-200' },
+    negative: { label: 'Urgent', dot: 'bg-rose-500', cls: 'bg-rose-50/80 text-rose-700 border-rose-200' },
   };
-  const { label, cls } = cfg[sentiment] || {};
+  const { label, dot, cls } = cfg[sentiment] || {};
   if (!label) return null;
   return (
-    <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${cls} leading-none`}>
+    <span className={`inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded border ${cls} leading-none`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />
       {label}
     </span>
   );
 }
 
+const VALID_TABS = ['dashboard', 'calendar', 'chats', 'mention', 'settings'];
+
+function RootRedirect() {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const tab = params.get('tab');
+  const targetTab = VALID_TABS.includes(tab) ? tab : 'dashboard';
+  params.delete('tab');
+  const remainingQuery = params.toString();
+  return <Navigate to={`/${targetTab}${remainingQuery ? `?${remainingQuery}` : ''}`} replace />;
+}
+
 function MainApp({ currentAgent }) {
   const [users, setUsers] = useState([]);
+  const usersRef = useRef([]);
   const [activeUserId, setActiveUserId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [notification, setNotification] = useState(null);
   
-  // Read initial tab from URL if present
-  const searchParams = new URLSearchParams(window.location.search);
-  const initialTab = searchParams.get('tab') || 'dashboard';
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const pathSegment = location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+  const activeTab = VALID_TABS.includes(pathSegment) ? pathSegment : 'dashboard';
+  const setActiveTab = useCallback((tab) => {
+    navigate(`/${tab}`);
+  }, [navigate]);
   const [globalNotifications, setGlobalNotifications] = useState([]);
-  const [convMeta, setConvMeta] = useState(null); // priority, tags, sentiment, sla_breached, assigned_to
+  const [convMeta, setConvMeta] = useState(null); // priority, tags, sentiment, slaBreached, assignedTo
   const [quickReplies, setQuickReplies] = useState([]);
   const [showQR, setShowQR] = useState(false);
   const [summary, setSummary] = useState(null);
@@ -118,17 +135,40 @@ function MainApp({ currentAgent }) {
   const [filterSort, setFilterSort] = useState('latest');
 
   const [showViews, setShowViews] = useState(true);
+  const [showNotifDropdown, setShowNotifDropdown] = useState(false);
+  const [notifFilterTab, setNotifFilterTab] = useState('all'); // 'all' | 'instagram' | 'facebook'
+  const notifDropdownRef = useRef(null);
   const messagesEndRef = useRef(null);
   const previousMessagesCount = useRef(0);
   const previousUsersUpdate = useRef({});
   const userHasScrolled = useRef(false);
 
+  // Close notification popover when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (notifDropdownRef.current && !notifDropdownRef.current.contains(e.target)) {
+        setShowNotifDropdown(false);
+      }
+    };
+    if (showNotifDropdown) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [showNotifDropdown]);
+
   // Request browser notification permission on load
   useEffect(() => {
-    if (Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
       Notification.requestPermission();
     }
   }, []);
+
+  // Join Socket.IO organization room
+  useEffect(() => {
+    if (currentAgent?.organizationId) {
+      socket.emit('join_org', currentAgent.organizationId);
+    }
+  }, [currentAgent?.organizationId]);
 
   // Per-agent connection check — is this agent integrated with any social account?
   const [hasConnections, setHasConnections] = useState(null); // null = still checking
@@ -179,19 +219,34 @@ function MainApp({ currentAgent }) {
     previousMessagesCount.current = newCount;
   }, [messages]);
 
-  // Socket.io real-time listeners for Facebook
+  // Socket.io real-time listeners for Instagram & Facebook
   useEffect(() => {
+    const handleNewIgMessage = (data) => {
+      if (data?.organizationId && currentAgent?.organizationId && data.organizationId !== currentAgent.organizationId) return;
+      showNotification(`New Instagram message${data?.name ? ` from ${data.name}` : ''}`);
+      fetchUsers();
+      fetchGlobalNotifications();
+      if (activeUserId && String(activeUserId) === String(data?.userId)) {
+        fetchMessages(activeUserId);
+      }
+    };
+
     const handleNewFbMessage = (data) => {
+      if (data?.organizationId && currentAgent?.organizationId && data.organizationId !== currentAgent.organizationId) return;
       showNotification(`New Facebook message from ${data.name}`);
       fetchUsers(); // Refresh sidebar order
-      if (activeUserId === data.senderId) fetchMessages(data.senderId);
+      if (activeUserId && String(activeUserId) === String(data.senderId)) {
+        fetchMessages(data.senderId);
+      }
     };
 
     const handleNewFbComment = (data) => {
+      if (data?.organizationId && currentAgent?.organizationId && data.organizationId !== currentAgent.organizationId) return;
       showNotification(`New Facebook comment from ${data.fromName}`);
       fetchGlobalNotifications();
     };
 
+    socket.on('new_message', handleNewIgMessage);
     socket.on('fb_new_message', handleNewFbMessage);
     socket.on('fb_new_comment', handleNewFbComment);
 
@@ -202,22 +257,23 @@ function MainApp({ currentAgent }) {
     socket.on('crisis_alert', handleCrisis);
 
     return () => {
+      socket.off('new_message', handleNewIgMessage);
       socket.off('fb_new_message', handleNewFbMessage);
       socket.off('fb_new_comment', handleNewFbComment);
       socket.off('crisis_alert', handleCrisis);
     };
-  }, [activeUserId]);
+  }, [activeUserId, currentAgent?.organizationId]);
 
-  // Fetch conversation metadata + quick replies when active user changes
+  // Fetch conversation metadata when active user changes (do NOT depend on users array or it resets every 5s)
   useEffect(() => {
     setConvMeta(null);
     setSummary(null);
     if (!activeUserId) return;
-    const activeUser = users.find(u => u.id === activeUserId);
+    const activeUser = usersRef.current.find(u => u.id === activeUserId);
     const platform = activeUser?.platform || 'instagram';
     authenticatedFetch(`${API_URL}/api/conversation/${platform}/${activeUserId}`)
       .then(r => r.json()).then(setConvMeta).catch(() => {});
-  }, [activeUserId, users]);
+  }, [activeUserId]);
 
   useEffect(() => {
     authenticatedFetch(`${API_URL}/api/quick-replies`).then(r => r.json()).then(setQuickReplies).catch(() => {});
@@ -225,17 +281,18 @@ function MainApp({ currentAgent }) {
 
   const updateConvMeta = async (updates) => {
     if (!activeUserId) return;
-    const activeUser = users.find(u => u.id === activeUserId);
+    const activeUser = usersRef.current.find(u => u.id === activeUserId);
     const platform = activeUser?.platform || 'instagram';
     await authenticatedFetch(`${API_URL}/api/conversation/${platform}/${activeUserId}`, {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(updates)
     });
     setConvMeta(prev => ({ ...prev, ...updates }));
+    fetchUsers();
   };
 
   const fetchSummary = async () => {
     if (!activeUserId) return;
-    const activeUser = users.find(u => u.id === activeUserId);
+    const activeUser = usersRef.current.find(u => u.id === activeUserId);
     const platform = activeUser?.platform || 'instagram';
     setSummaryLoading(true);
     try {
@@ -259,6 +316,7 @@ function MainApp({ currentAgent }) {
       
       const allUsers = [...igUsers, ...fbUsers].sort((a,b) => new Date(b.lastMessageAt) - new Date(a.lastMessageAt));
       
+      usersRef.current = allUsers;
       setUsers(allUsers);
 
       // Check for new messages across all users to trigger a notification (Instagram polling fallback)
@@ -288,11 +346,11 @@ function MainApp({ currentAgent }) {
       const igNotifs = Array.isArray(igData) ? igData.map(n => ({ ...n, platform: 'instagram' })) : [];
       const fbNotifs = Array.isArray(fbData) ? fbData.map(n => ({
         id: n.id,
-        user_id: n.from_id,
-        user_name: n.from_name,
+        user_id: n.fromId || n.from_id,
+        user_name: n.fromName || n.from_name,
         user_profilePic: null,
         text: `[Comment]: ${n.message}`,
-        timestamp: n.created_at,
+        timestamp: n.createdAt || n.created_at,
         platform: 'facebook'
       })) : [];
 
@@ -305,12 +363,13 @@ function MainApp({ currentAgent }) {
 
   const fetchMessages = async (userId) => {
     try {
-      const activeUser = users.find(u => u.id === userId);
+      const activeUser = usersRef.current.find(u => u.id === userId);
       const isFb = activeUser?.platform === 'facebook';
       const endpoint = isFb ? `/api/fb/messages/${userId}` : `/api/messages/${userId}`;
       const response = await authenticatedFetch(`${API_URL}${endpoint}`);
+      if (!response.ok) return;
       const data = await response.json();
-      setMessages(data);
+      if (Array.isArray(data)) setMessages(data);
     } catch (error) {
       console.error('Error fetching messages:', error);
     }
@@ -322,7 +381,7 @@ function MainApp({ currentAgent }) {
     setTimeout(() => setNotification(null), 4000);
 
     // Show desktop notification
-    if (Notification.permission === 'granted') {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       new Notification('Unified Social App', { body: text });
     }
   };
@@ -336,7 +395,7 @@ function MainApp({ currentAgent }) {
     setMessages(prev => [...prev, { ...newMessage, id: Date.now(), timestamp: new Date().toISOString() }]);
 
     try {
-      const activeUser = users.find(u => u.id === activeUserId);
+      const activeUser = usersRef.current.find(u => u.id === activeUserId);
       const isFb = activeUser?.platform === 'facebook';
       const endpoint = isFb ? `/api/fb/messages/${activeUserId}` : `/api/messages/${activeUserId}`;
       await authenticatedFetch(`${API_URL}${endpoint}`, {
@@ -346,6 +405,7 @@ function MainApp({ currentAgent }) {
       });
       fetchMessages(activeUserId);
       fetchUsers();
+      setConvMeta(prev => prev ? { ...prev, slaBreached: false, sla_breached: false } : prev);
     } catch (error) { console.error('Error sending message:', error); }
   };
 
@@ -398,134 +458,364 @@ function MainApp({ currentAgent }) {
   const activeUser = users.find(u => u.id === activeUserId);
 
   return (
-    <div className="flex h-screen w-full bg-slate-50 font-['Inter'] overflow-hidden">
+    <div className="flex h-screen w-full bg-[#fafafa] text-zinc-900 overflow-hidden">
       
-      {/* ─── VERY LEFT DARK NAVIGATION SIDEBAR ─── */}
-      <div className="w-[72px] bg-[#0b1c2c] flex flex-col items-center py-6 border-r border-[#152b43] shrink-0 z-30 shadow-xl">
-        <div 
-          className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-500 to-indigo-500 flex items-center justify-center text-white font-bold text-xl mb-8 shadow-lg shadow-blue-500/20 cursor-default"
-          title={currentAgent?.workspaceName || 'Workspace'}
+      {/* ─── FIGMA / LINEAR STYLE LEFT WORKBENCH SIDEBAR ─── */}
+      <aside className="w-[184px] bg-[#f4f4f5] flex flex-col border-r border-zinc-200 shrink-0 z-30 select-none">
+        {/* Top Workspace Header */}
+        <div className="h-[48px] px-3.5 border-b border-zinc-200 flex items-center justify-between">
+          <div
+            onClick={() => setActiveTab('dashboard')}
+            className="flex items-center gap-2.5 min-w-0 cursor-pointer"
+          >
+            <div className="w-6 h-6 rounded-[5px] bg-zinc-900 flex items-center justify-center text-white font-semibold text-xs shrink-0">
+              {(currentAgent?.workspaceName || currentAgent?.domain || 'I').charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-zinc-900 truncate leading-none">
+                {currentAgent?.workspaceName || 'Integration'}
+              </p>
+            </div>
+          </div>
+          <span className="text-[10px] font-mono-num font-medium px-1.5 py-0.5 rounded bg-zinc-200/80 text-zinc-600">
+            PRO
+          </span>
+        </div>
+
+        {/* Navigation Sections */}
+        <nav className="flex-1 px-2.5 py-3 space-y-5 overflow-y-auto" aria-label="Primary Navigation">
+          <div>
+            <p className="px-2 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-zinc-400">
+              Workspace
+            </p>
+            <div className="space-y-0.5">
+              {[
+                { key: 'dashboard', label: 'Analytics', shortcut: '1', icon: <Activity size={15} strokeWidth={1.75} /> },
+                { key: 'calendar', label: 'Calendar', shortcut: '2', icon: <CalendarIcon size={15} strokeWidth={1.75} /> },
+                { key: 'chats', label: 'Inbox', shortcut: '3', badge: users.length || null, icon: <MessageCircle size={15} strokeWidth={1.75} /> },
+                { key: 'mention', label: 'Mentions', shortcut: '4', icon: <AtSign size={15} strokeWidth={1.75} /> },
+              ].map(tab => {
+                const isActive = activeTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`w-full flex items-center justify-between h-[30px] px-2.5 rounded-[6px] text-[12.5px] cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-zinc-950 font-semibold border border-zinc-200/90 shadow-[0_1px_1px_rgba(0,0,0,0.03)]'
+                        : 'text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-900 font-medium'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <span className={isActive ? 'text-[#0d99ff]' : 'text-zinc-500'}>{tab.icon}</span>
+                      <span className="truncate">{tab.label}</span>
+                    </span>
+                    {tab.badge ? (
+                      <span className="text-[10px] font-mono-num px-1.5 py-0.2 rounded bg-zinc-200/80 text-zinc-700 font-medium">
+                        {tab.badge}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-mono-num text-zinc-400">⌘{tab.shortcut}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <p className="px-2 mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-zinc-400">
+              System
+            </p>
+            <div className="space-y-0.5">
+              {[
+                { key: 'settings', label: 'Settings & Access', shortcut: '5', icon: <Settings size={15} strokeWidth={1.75} /> },
+              ].map(tab => {
+                const isActive = activeTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    onClick={() => setActiveTab(tab.key)}
+                    className={`w-full flex items-center justify-between h-[30px] px-2.5 rounded-[6px] text-[12.5px] cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-zinc-950 font-semibold border border-zinc-200/90 shadow-[0_1px_1px_rgba(0,0,0,0.03)]'
+                        : 'text-zinc-600 hover:bg-zinc-200/60 hover:text-zinc-900 font-medium'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <span className={isActive ? 'text-[#0d99ff]' : 'text-zinc-500'}>{tab.icon}</span>
+                      <span className="truncate">{tab.label}</span>
+                    </span>
+                    <span className="text-[10px] font-mono-num text-zinc-400">⌘{tab.shortcut}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
+
+        {/* Bottom Operator Footer */}
+        <div
+          onClick={() => setActiveTab('settings')}
+          className="p-2.5 border-t border-zinc-200 flex items-center gap-2.5 cursor-pointer hover:bg-zinc-200/50"
         >
-          {(currentAgent?.workspaceName || currentAgent?.domain || 'U').charAt(0).toUpperCase()}
+          <div className="relative w-7 h-7 rounded-md bg-zinc-200 border border-zinc-300/80 flex items-center justify-center text-[11px] font-semibold text-zinc-800 shrink-0">
+            {(currentAgent?.name || 'A').slice(0, 2).toUpperCase()}
+            <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 bg-emerald-500 rounded-full ring-2 ring-[#f4f4f5]" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[12px] font-semibold text-zinc-900 truncate leading-tight">
+              {currentAgent?.name || 'Operator'}
+            </p>
+            <p className="text-[10px] text-zinc-500 truncate leading-tight">
+              {currentAgent?.role || 'Admin'}
+            </p>
+          </div>
         </div>
-        
-        <div className="flex flex-col gap-6 w-full px-2">
-          {[
-            { key: 'dashboard', icon: <Activity size={22} /> },
-            { key: 'calendar', icon: <CalendarIcon size={22} /> },
-            { key: 'chats', icon: <MessageCircle size={22} /> },
-            { key: 'notifications', icon: <Bell size={22} />, badge: globalNotifications.length },
-          ].map(tab => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              title={tab.key.charAt(0).toUpperCase() + tab.key.slice(1)}
-              className={`relative flex items-center justify-center w-12 h-12 mx-auto rounded-xl transition-all ${
-                activeTab === tab.key
-                  ? 'bg-blue-500/10 text-blue-400'
-                  : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-              }`}
-            >
-              {tab.icon}
-              {tab.badge > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500 border-2 border-[#0b1c2c]"></span>
-              )}
-            </button>
-          ))}
-
-          <div className="h-px bg-slate-700/50 w-8 mx-auto my-2"></div>
-
-          {[
-            { key: 'settings', icon: <Settings size={22} /> },
-          ].map(tab => (
-            <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
-              title={tab.key.charAt(0).toUpperCase() + tab.key.slice(1)}
-              className={`relative flex items-center justify-center w-12 h-12 mx-auto rounded-xl transition-all ${
-                activeTab === tab.key
-                  ? 'bg-blue-500/10 text-blue-400'
-                  : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-              }`}
-            >
-              {tab.icon}
-            </button>
-          ))}
-        </div>
-
-      </div>
+      </aside>
 
       {/* ─── MAIN CONTENT AREA ─── */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         
-        {/* TOP HEADER */}
-        <header className="h-[60px] bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0 z-20">
-          <div className="flex items-center gap-4">
-            <h1 className="text-xl font-bold text-slate-800 capitalize tracking-tight">{activeTab}</h1>
+        {/* TOP FIGMA-STYLE BREADCRUMB TOOLBAR */}
+        <header className="h-[48px] bg-white border-b border-zinc-200 flex items-center justify-between px-5 shrink-0 z-30 relative">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2 text-[13px]">
+              <span className="text-zinc-400 font-medium hidden sm:inline">
+                {currentAgent?.workspaceName || 'Workspace'}
+              </span>
+              <span className="text-zinc-300 hidden sm:inline">/</span>
+              <h1 className="text-[13px] font-semibold text-zinc-900 tracking-tight">
+                {{
+                  dashboard: 'Analytics Overview',
+                  calendar: 'Publishing Schedule',
+                  chats: 'Omnichannel Inbox',
+                  mention: 'Mentions',
+                  settings: 'Settings & Access',
+                }[activeTab] || activeTab}
+              </h1>
+            </div>
             {activeTab === 'chats' && (
-              <div className="hidden md:flex items-center bg-slate-100 rounded-full px-3 py-1.5 w-64 border border-slate-200/50">
-                <Search size={14} className="text-slate-400" />
-                <input type="text" placeholder="Search conversations..." className="bg-transparent border-none focus:outline-none text-sm ml-2 w-full text-slate-700 placeholder-slate-400" />
+              <div className="hidden md:flex items-center bg-zinc-100/80 focus-within:bg-white rounded-md px-2.5 h-[28px] w-56 border border-zinc-200 ml-2">
+                <Search size={13} className="text-zinc-400 shrink-0" />
+                <input
+                  type="text"
+                  value={chatSearch}
+                  onChange={e => setChatSearch(e.target.value)}
+                  placeholder="Filter conversations..."
+                  className="bg-transparent border-none focus:outline-none text-xs ml-2 w-full text-zinc-800 placeholder-zinc-400"
+                />
               </div>
             )}
           </div>
-          <div className="flex items-center gap-4">
+
+          {/* Top-Right Status & Notification Bell Popover */}
+          <div className="flex items-center gap-2.5 relative" ref={notifDropdownRef}>
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-1 rounded-md bg-zinc-50 text-zinc-600 border border-zinc-200">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              Realtime Sync
+            </span>
+
+            <button
+              onClick={() => setShowNotifDropdown(v => !v)}
+              title="Notifications"
+              className={`relative w-[30px] h-[30px] rounded-md flex items-center justify-center border cursor-pointer ${
+                showNotifDropdown
+                  ? 'bg-zinc-900 border-zinc-900 text-white'
+                  : 'bg-white hover:bg-zinc-100 border-zinc-200 text-zinc-700'
+              }`}
+            >
+              <Bell size={14} />
+              {globalNotifications.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#0d99ff] text-white text-[9px] font-mono-num font-semibold flex items-center justify-center border border-white">
+                  {globalNotifications.length > 99 ? '99+' : globalNotifications.length}
+                </span>
+              )}
+            </button>
+
+            {showNotifDropdown && (
+              <div className="absolute right-0 top-10 w-[360px] max-h-[480px] bg-white rounded-lg shadow-lg border border-zinc-200 flex flex-col overflow-hidden z-50">
+                {/* Popover Header */}
+                <div className="px-4 py-3 border-b border-zinc-100 flex items-center justify-between">
+                  <h3 className="text-[13px] font-semibold text-zinc-900">Notifications</h3>
+                  <span className="text-[11px] font-mono-num text-zinc-400">
+                    {globalNotifications.length} events
+                  </span>
+                </div>
+
+                {/* Popover Underline Tabs */}
+                <div className="px-4 border-b border-zinc-200 flex items-center gap-4 text-[12px] font-medium bg-zinc-50/50">
+                  {[
+                    { id: 'all', label: 'All Activity' },
+                    { id: 'instagram', label: 'Instagram' },
+                    { id: 'facebook', label: 'Facebook' },
+                  ].map(t => (
+                    <button
+                      key={t.id}
+                      onClick={() => setNotifFilterTab(t.id)}
+                      className={`py-2 border-b-2 transition-colors cursor-pointer ${
+                        notifFilterTab === t.id
+                          ? 'border-zinc-900 text-zinc-900 font-semibold'
+                          : 'border-transparent text-zinc-500 hover:text-zinc-800'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Scrollable Notification List */}
+                <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 max-h-[380px]">
+                  {(() => {
+                    const list = globalNotifications.filter(n =>
+                      notifFilterTab === 'all' ? true : n.platform === notifFilterTab
+                    );
+                    if (list.length === 0) {
+                      return (
+                        <div className="py-10 px-4 text-center text-zinc-400 text-xs">
+                          No activity events recorded.
+                        </div>
+                      );
+                    }
+                    return list.map((notif) => {
+                      const rawText = notif.text || '';
+                      const isComment = rawText.startsWith('[Comment]:');
+                      const isLike = rawText.includes('LIKE') || rawText.includes('Reacted');
+                      const isMention = rawText.startsWith('[Mention]:');
+
+                      const parsed = parseMessageTags(rawText);
+                      const { link, thumbnail } = parsed;
+                      const avatarUrl = parsed.avatar || notif.user_profilePic || notif.user_profile_pic || null;
+                      const userName = notif.user_name || 'User';
+                      const initials = userName.slice(0, 2).toUpperCase();
+
+                      let subtitleText = 'Interacted with your post';
+                      if (isComment) {
+                        const rawComment = parsed.text.replace('[Comment]: ', '').replace('[Comment]:', '').trim();
+                        subtitleText = `Commented: "${rawComment}"`;
+                      } else if (isLike) {
+                        subtitleText = 'Liked your media';
+                      } else if (isMention) {
+                        subtitleText = 'Mentioned you in a post';
+                      }
+
+                      return (
+                        <div
+                          key={`${notif.platform}-${notif.id}`}
+                          onClick={() => {
+                            if (notif.user_id || notif.userId) {
+                              setActiveUserId(notif.user_id || notif.userId);
+                              setActiveTab('chats');
+                            }
+                            setShowNotifDropdown(false);
+                          }}
+                          className="px-4 py-3 hover:bg-zinc-50 cursor-pointer flex items-center gap-3 transition-colors"
+                        >
+                          {/* Monochrome Avatar */}
+                          <div className="relative flex-shrink-0">
+                            {avatarUrl ? (
+                              <img
+                                src={avatarUrl}
+                                alt={userName}
+                                className="w-8 h-8 rounded-md object-cover border border-zinc-200"
+                                onError={(e) => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex'; }}
+                              />
+                            ) : null}
+                            <div
+                              className="w-8 h-8 rounded-md bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 text-[11px] font-semibold"
+                              style={{ display: avatarUrl ? 'none' : 'flex' }}
+                            >
+                              {initials || <Bell size={13} />}
+                            </div>
+                          </div>
+
+                          {/* Content */}
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-zinc-900 truncate">
+                                {userName}
+                              </p>
+                              <span className="text-[10px] font-mono-num text-zinc-400 flex-shrink-0">
+                                {new Date(notif.timestamp).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                              </span>
+                            </div>
+                            <p className="text-xs text-zinc-500 truncate mt-0.5" title={subtitleText}>
+                              {subtitleText}
+                            </p>
+                          </div>
+
+                          {/* Optional Post Thumbnail / Link */}
+                          {thumbnail && thumbnail.trim() !== '' ? (
+                            <a
+                              href={link || '#'}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex-shrink-0 block relative rounded overflow-hidden border border-zinc-200"
+                              style={{ width: 34, height: 34 }}
+                            >
+                              {thumbnail.includes('.mp4') ? (
+                                <video src={thumbnail} className="w-full h-full object-cover" muted playsInline />
+                              ) : (
+                                <img src={thumbnail} alt="post" className="w-full h-full object-cover" />
+                              )}
+                            </a>
+                          ) : link ? (
+                            <a
+                              href={link}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex-shrink-0 bg-zinc-100 text-zinc-700 text-[10px] px-2 py-1 rounded border border-zinc-200 hover:bg-zinc-200 font-medium"
+                            >
+                              Open ↗
+                            </a>
+                          ) : null}
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              </div>
+            )}
           </div>
         </header>
 
         {/* DYNAMIC CONTENT PANES */}
-        <div className="flex-1 flex overflow-hidden">
-          
-          {/* VIEWS SIDEBAR (Zendesk style) */}
-          {activeTab === 'chats' && showViews && (
-            <div className="w-[220px] bg-[#f8f9fa] border-r border-slate-200 flex flex-col shrink-0 z-10">
-              <div className="px-4 pt-4 pb-3 border-b border-gray-100/50">
-                <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Views</span>
-              </div>
-              <div className="flex-1 overflow-y-auto py-2">
-                <div className="px-2 space-y-1">
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+
+          {/* MIDDLE PANE (Chats List with integrated All / Mine / Unresolved View Switcher) */}
+          {activeTab === 'chats' && (
+            <div className="w-[268px] bg-white border-r border-zinc-200 flex flex-col shrink-0 z-10">
+              {/* Integrated View Switcher (replaces the old extra 220px Views column) */}
+              <div className="p-2.5 border-b border-zinc-200 bg-zinc-50/60">
+                <div className="grid grid-cols-3 gap-1 bg-zinc-200/70 p-0.5 rounded-md">
                   {[
-                    { id: 'all', label: 'All Chats', icon: <MessageCircle size={14} /> },
-                    { id: 'mine', label: 'My open Chats', icon: <User size={14} /> },
-                    { id: 'unresolved', label: 'unresolved Chats', icon: <AlertCircle size={14} /> },
+                    { id: 'all', label: 'All Chats' },
+                    { id: 'mine', label: 'Assigned' },
+                    { id: 'unresolved', label: 'Unresolved' },
                   ].map(view => (
                     <button
                       key={view.id}
                       onClick={() => setActiveView(view.id)}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors ${activeView === view.id ? 'bg-blue-50/70 text-blue-700 font-semibold shadow-sm border border-blue-100/50' : 'text-gray-600 hover:bg-gray-100/60 font-medium'}`}
+                      className={`py-1 px-1.5 rounded-[5px] text-[11px] truncate transition-colors cursor-pointer ${
+                        activeView === view.id
+                          ? 'bg-white text-zinc-900 font-semibold shadow-2xs'
+                          : 'text-zinc-600 hover:text-zinc-900 font-medium'
+                      }`}
                     >
-                      {view.icon}
                       {view.label}
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* MIDDLE PANE (Chats / Notifications Lists) - Only visible when those tabs are active */}
-          {(activeTab === 'chats' || activeTab === 'notifications') && (
-            <div className="w-[320px] bg-white border-r border-slate-200 flex flex-col shrink-0 z-10">
-              {/* Chat list header */}
-              {activeTab === 'chats' && (
-                <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between bg-white">
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => setShowViews(!showViews)} className="text-gray-400 hover:text-gray-600 transition-colors p-1 -ml-1 rounded-md hover:bg-gray-100">
-                      <Menu size={16} />
-                    </button>
-                    <span className="text-sm font-bold text-gray-800">
-                      {activeView === 'mine' ? 'My Open Tickets' : activeView === 'unresolved' ? 'Unresolved Tickets' : activeView === 'high' ? 'High Priority' : 'All Tickets'}
-                    </span>
-                  </div>
-                </div>
-              )}
               <div className="flex-1 overflow-y-auto hide-scrollbar">
-          {activeTab === 'chats' ? (() => {
+          {(() => {
             let filtered = [...users];
             
             // Apply sidebar view filter
-            if (activeView === 'mine') filtered = filtered.filter(u => u.assignedTo === currentAgent?.id);
-            if (activeView === 'unresolved') filtered = filtered.filter(u => u.slaBreached || u.sentiment === 'negative');
+            if (activeView === 'mine') filtered = filtered.filter(u => String(u.assignedTo || u.assigned_to || '') === String(currentAgent?.id));
+            if (activeView === 'unresolved') filtered = filtered.filter(u => u.slaBreached || u.sla_breached || u.sentiment === 'negative');
             if (activeView === 'high') filtered = filtered.filter(u => u.priority === 'high');
 
             if (chatSearch) filtered = filtered.filter(u => (u.name||'').toLowerCase().includes(chatSearch.toLowerCase()));
@@ -544,7 +834,7 @@ function MainApp({ currentAgent }) {
                 <div
                   key={user.id}
                   onClick={() => { setActiveUserId(user.id); setActiveTab('chats'); }}
-                  className={`p-4 border-b border-gray-100 cursor-pointer hover:bg-gray-50 transition-colors flex items-center space-x-3 ${activeUserId === user.id ? 'bg-purple-50 hover:bg-purple-50' : ''}`}
+                  className={`px-4 py-3 border-b border-zinc-100 cursor-pointer hover:bg-zinc-50 transition-colors flex items-center space-x-3 ${activeUserId === user.id ? 'bg-zinc-100/90 hover:bg-zinc-100/90' : ''}`}
                 >
                 {/* User avatar */}
                 <div className="relative flex-shrink-0">
@@ -552,15 +842,15 @@ function MainApp({ currentAgent }) {
                     <img
                       src={user.profilePic}
                       alt={user.name}
-                      className="w-12 h-12 rounded-full object-cover border border-gray-200 shadow-sm"
+                      className="w-9 h-9 rounded-md object-cover border border-zinc-200"
                       onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }}
                     />
                   ) : null}
                   <div
-                    className="w-12 h-12 rounded-full bg-gradient-to-tr from-purple-500 to-orange-400 flex items-center justify-center text-white flex-shrink-0 shadow-sm text-sm font-bold"
+                    className="w-9 h-9 rounded-md bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 flex-shrink-0 text-xs font-semibold"
                     style={{ display: user.profilePic ? 'none' : 'flex' }}
                   >
-                    {(user.name || '').slice(0,2).toUpperCase() || <MessageCircle size={22} />}
+                    {(user.name || '').slice(0,2).toUpperCase() || <MessageCircle size={16} />}
                   </div>
                 </div>
                 <div className="flex-1 min-w-0">
@@ -580,113 +870,7 @@ function MainApp({ currentAgent }) {
               </div>
             ))
           );
-          })()
-          : activeTab === 'notifications' ? (
-            /* Notifications Panel Content */
-            globalNotifications.length === 0 ? (
-               <div className="p-4 text-center text-gray-500 text-sm mt-10">
-                 No notifications yet.
-               </div>
-            ) : (
-               globalNotifications.map((notif) => {
-                 const rawText = notif.text || '';
-                 const isComment = rawText.startsWith('[Comment]:');
-                 const isLike = rawText.includes('LIKE') || rawText.includes('Reacted');
-                 const isMention = rawText.startsWith('[Mention]:');
-
-                 // Use shared parser â€” handles AVATAR / LINK / IMAGE tags safely
-                 const parsed = parseMessageTags(rawText);
-                 const { link, thumbnail } = parsed;
-                 const avatarFromText = parsed.avatar;
-
-                 // parsedText is the clean comment text after stripping all tags
-                 let parsedText = parsed.text;
-
-                 // The real avatar: prefer from text tag, then from DB column
-                 const avatarUrl = avatarFromText || notif.user_profilePic || null;
-                 const userName = notif.user_name || '';
-                 const initials = userName.slice(0, 2).toUpperCase();
-
-                 let displayMessage = 'interacted with you';
-                 
-                 if (isComment) { 
-                    let rawComment = parsedText.replace('[Comment]: ', '').replace('[Comment]:', '').trim();
-                    displayMessage = <span>commented: <span className="text-gray-800 italic">&ldquo;{rawComment}&rdquo;</span></span>;
-                 } else if (isLike) { 
-                    displayMessage = 'liked your post.';
-                 } else if (isMention) { 
-                    displayMessage = 'mentioned you in a story/post.';
-                 }
-
-                 return (
-                   <div 
-                     key={notif.id}
-                     onClick={() => { setActiveUserId(notif.user_id); setActiveTab('chats'); }}
-                     className="px-4 py-3 border-b border-gray-100 hover:bg-gray-50 cursor-pointer flex items-center gap-3 transition-colors"
-                   >
-                     {/* Profile Picture Avatar */}
-                     <div className="relative flex-shrink-0">
-                       {avatarUrl ? (
-                         <img
-                           src={avatarUrl}
-                           alt={userName}
-                           className="w-11 h-11 rounded-full object-cover border border-gray-200 shadow-sm"
-                           onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }}
-                         />
-                       ) : null}
-                       <div
-                         className="w-11 h-11 rounded-full bg-gradient-to-tr from-purple-500 to-orange-400 flex items-center justify-center text-white text-sm font-bold shadow-sm"
-                         style={{ display: avatarUrl ? 'none' : 'flex' }}
-                       >
-                         {initials || <Bell size={18} />}
-                       </div>
-                     </div>
-                     
-                     {/* Text */}
-                     <div className="flex-1 min-w-0">
-                       <p className="text-sm text-gray-900 leading-snug">
-                         <span className="font-semibold">{userName}</span>{' '}
-                         <span className="text-gray-600 font-normal">{displayMessage}</span>
-                       </p>
-                       <span className="text-[11px] text-gray-400 mt-0.5 flex items-center gap-1">
-                         {notif.platform === 'facebook' ? <Globe size={10} className="text-blue-400"/> : <Smartphone size={10} className="text-pink-400"/>}
-                         {new Date(notif.timestamp).toLocaleDateString([], {month:'short', day:'numeric'})} &middot; {new Date(notif.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
-                       </span>
-                     </div>
-
-                     
-                     {/* Video / Image Thumbnail */}
-                     {thumbnail && thumbnail.trim() !== '' ? (
-                       <a
-                         href={link || '#'}
-                         target="_blank"
-                         rel="noreferrer"
-                         onClick={(e) => e.stopPropagation()}
-                         className="flex-shrink-0 block relative rounded-md overflow-hidden shadow border border-gray-200"
-                         style={{ width: 52, height: 52 }}
-                       >
-                         {thumbnail.includes('.mp4') ? (
-                           <video src={thumbnail} className="w-full h-full object-cover" muted playsInline />
-                         ) : (
-                           <img src={thumbnail} alt="post" className="w-full h-full object-cover" />
-                         )}
-                         {/* Video play icon overlay */}
-                         {(thumbnail.includes('.mp4') || link) && (
-                           <div className="absolute inset-0 flex items-center justify-center bg-black/10">
-                             <Video size={14} className="text-white drop-shadow" />
-                           </div>
-                         )}
-                       </a>
-                     ) : link ? (
-                        <a href={link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="flex-shrink-0 bg-purple-50 text-purple-600 text-[10px] px-2 py-1.5 rounded-lg border border-purple-200 hover:bg-purple-100 font-medium">
-                           View Post
-                        </a>
-                     ) : null}
-                   </div>
-                 );
-               })
-            )
-          ) : null}
+          })()}
               </div>
             </div>
           )}
@@ -694,69 +878,72 @@ function MainApp({ currentAgent }) {
 
 
           {/* RIGHT MAIN PANE */}
-          <div className="flex-1 min-w-0 flex flex-col bg-slate-50 relative h-full">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#fafafa] relative h-full">
             {activeTab === 'dashboard' ? (
           <Dashboard currentAgent={currentAgent} />
         ) : activeTab === 'settings' ? (
           <SettingsTab currentAgent={currentAgent} />
         ) : activeTab === 'calendar' ? (
-          <CalendarTab />
-        ) : activeTab === 'integrations' ? (
-          <IntegrationsTab currentAgent={currentAgent} />
+          <CalendarTab currentAgent={currentAgent} />
+        ) : activeTab === 'mention' ? (
+          <MentionsTab currentAgent={currentAgent} />
         ) : activeUserId ? (
-          <div className="flex flex-1 overflow-hidden h-full">
+          <div className="flex flex-1 min-h-0 overflow-hidden h-full">
             {/* Chat Conversation Column */}
-            <div className="flex-1 min-w-0 flex flex-col bg-slate-50 relative h-full">
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#fafafa] relative h-full">
             {/* Chat Header */}
-            <div className="bg-white shadow-sm z-10">
+            <div className="bg-white z-10 shrink-0">
               {/* Top row: avatar + name + platform + actions */}
-              <div className="px-4 py-3 flex items-center gap-3 border-b border-gray-100">
-                <div className="relative flex-shrink-0">
-                  {activeUser?.profilePic ? (
-                    <img src={activeUser.profilePic} alt={activeUser.name}
-                      className="w-10 h-10 rounded-full object-cover border border-gray-200 shadow-sm"
-                      onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }}
-                    />
-                  ) : null}
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-purple-500 to-orange-400 flex items-center justify-center text-white shadow-sm text-sm font-bold"
-                    style={{ display: activeUser?.profilePic ? 'none' : 'flex' }}>
-                    {(activeUser?.name || '').slice(0,2).toUpperCase() || <MessageCircle size={20} />}
+              <div className="px-4 py-2.5 flex items-center justify-between gap-3 border-b border-zinc-200">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="relative flex-shrink-0">
+                    {activeUser?.profilePic ? (
+                      <img src={activeUser.profilePic} alt={activeUser.name}
+                        className="w-8 h-8 rounded-md object-cover border border-zinc-200"
+                        onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }}
+                      />
+                    ) : null}
+                    <div className="w-8 h-8 rounded-md bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 text-xs font-semibold"
+                      style={{ display: activeUser?.profilePic ? 'none' : 'flex' }}>
+                      {(activeUser?.name || '').slice(0,2).toUpperCase() || <MessageCircle size={15} />}
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-semibold text-[13px] text-zinc-900 truncate">
+                        {activeUser ? activeUser.name : `User ${activeUserId}`}
+                      </h3>
+                      {activeUser?.platform === 'facebook' ? <Globe size={12} className="text-zinc-500 shrink-0"/> : <Smartphone size={12} className="text-zinc-500 shrink-0"/>}
+                      <SentimentBadge sentiment={convMeta?.sentiment} />
+                      {(convMeta?.slaBreached || convMeta?.sla_breached) && (
+                        <span className="text-[10px] bg-rose-50 text-rose-600 border border-rose-200 px-1.5 py-0.5 rounded font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0">
+                          <TriangleAlert size={10}/>SLA Overdue
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-zinc-400 truncate">
+                      {activeUser?.platform === 'facebook' ? 'Facebook Messenger' : 'Instagram Direct'}
+                    </p>
                   </div>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-bold text-gray-800 flex items-center gap-2 flex-wrap">
-                    {activeUser ? activeUser.name : `User ${activeUserId}`}
-                    {activeUser?.platform === 'facebook' ? <Globe size={13} className="text-blue-500"/> : <Smartphone size={13} className="text-pink-500"/>}
-                    {/* Sentiment badge */}
-                    {convMeta?.sentiment === 'positive' && <span className="text-[10px] bg-emerald-50 text-emerald-600 px-1.5 py-0.5 rounded font-semibold">😊 Positive</span>}
-                    {convMeta?.sentiment === 'negative' && <span className="text-[10px] bg-red-50 text-red-500 px-1.5 py-0.5 rounded font-semibold">😟 Negative</span>}
-                    {convMeta?.sentiment === 'neutral' && <span className="text-[10px] bg-gray-100 text-gray-500 px-1.5 py-0.5 rounded font-semibold">😐 Neutral</span>}
-                    {/* SLA Warning */}
-                    {convMeta?.sla_breached && (
-                      <span className="text-[10px] bg-red-100 text-red-600 px-1.5 py-0.5 rounded font-bold flex items-center gap-1"><TriangleAlert size={10}/>SLA Overdue</span>
-                    )}
-                  </h3>
-                  <p className="text-xs text-gray-400">{activeUser?.platform === 'facebook' ? 'Facebook Customer' : 'Instagram Customer'}</p>
-                </div>
-                {/* AI Summary button */}
+                {/* Summary button */}
                 <button onClick={fetchSummary} disabled={summaryLoading}
-                  className="flex items-center gap-1 text-xs bg-violet-50 hover:bg-violet-100 text-violet-600 px-2.5 py-1.5 rounded-lg border border-violet-200 font-medium transition-colors flex-shrink-0">
-                  <Sparkles size={12}/>{summaryLoading ? 'Summarizingâ€¦' : 'AI Summary'}
+                  className="flex items-center gap-1.5 text-xs bg-zinc-900 hover:bg-zinc-800 text-white px-2.5 py-1.5 rounded-md font-medium transition-colors flex-shrink-0 cursor-pointer whitespace-nowrap">
+                  <Sparkles size={11}/>{summaryLoading ? 'Summarizing…' : 'Thread Summary'}
                 </button>
               </div>
 
-
-              {/* AI Summary panel */}
+              {/* Summary panel */}
               {summary && (
-                <div className="px-4 py-2 bg-violet-50 border-b border-violet-100 flex items-start gap-2">
-                  <Sparkles size={13} className="text-violet-500 mt-0.5 flex-shrink-0"/>
-                  <p className="text-xs text-violet-700 flex-1">{summary}</p>
-                  <button onClick={() => setSummary(null)} className="text-violet-400 hover:text-violet-600"><X size={13}/></button>
+                <div className="px-4 py-2 bg-zinc-50 border-b border-zinc-200 flex items-start gap-2">
+                  <Sparkles size={12} className="text-zinc-500 mt-0.5 flex-shrink-0"/>
+                  <p className="text-xs text-zinc-700 flex-1">{summary}</p>
+                  <button onClick={() => setSummary(null)} className="text-zinc-400 hover:text-zinc-600"><X size={13}/></button>
                 </div>
               )}
             </div>
 
-            {/* Chat Messages â€” THE ONLY scrollable area */}
+            {/* Chat Messages — THE ONLY scrollable area */}
             <div className="flex-1 scroll-y p-5 space-y-4" onScroll={(e) => {
               const el = e.currentTarget;
               const isAtBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
@@ -769,7 +956,7 @@ function MainApp({ currentAgent }) {
                 
                 let content = text;
                 if (isComment) {
-                   // Use shared parser â€” strips |||AVATAR||| / |||LINK||| / |||IMAGE||| safely
+                   // Use shared parser — strips |||AVATAR||| / |||LINK||| / |||IMAGE||| safely
                    const parsedMsg = parseMessageTags(text.replace('[Comment]: ', '').replace('[Comment]:', ''));
                    let commentText = parsedMsg.text;
                    const videoLink = parsedMsg.link; // guaranteed clean URL or null
@@ -783,7 +970,7 @@ function MainApp({ currentAgent }) {
                         </div>
                         {videoLink && (
                           <a href={videoLink} target="_blank" rel="noreferrer" className="text-[10px] bg-purple-50 hover:bg-purple-100 text-purple-600 px-2 py-1 rounded border border-purple-200 transition-colors shadow-sm ml-4">
-                            View Post â†—
+                            View Post ↗
                           </a>
                         )}
                       </div>
@@ -815,25 +1002,28 @@ function MainApp({ currentAgent }) {
                   );
                 } else if (/^\[(image|video)\]\s+(https?:\/\/|\/)/i.test(text)) {
                   const mediaType = text.toLowerCase().startsWith('[video]') ? 'video' : 'image';
-                  const rawUrl = text.replace(/^\[(image|video)\]\s+/i, '');
-                  const mediaUrl = rawUrl.startsWith('http') ? rawUrl : `${API_URL}${rawUrl}`;
+                  const rawUrl = text.replace(/^\[(image|video)\]\s+/i, '').trim();
+                  const uploadsIdx = rawUrl.indexOf('/uploads/');
+                  const mediaUrl = uploadsIdx !== -1
+                    ? `${API_URL}${rawUrl.slice(uploadsIdx)}`
+                    : (rawUrl.startsWith('http') ? rawUrl : `${API_URL}${rawUrl}`);
                   content = mediaType === 'video' ? (
-                    <video src={mediaUrl} controls className="max-w-[240px] rounded-xl" />
+                    <video src={mediaUrl} controls className="w-full max-w-[220px] max-h-[200px] rounded-md block object-cover" />
                   ) : (
-                    <img src={mediaUrl} alt="media" className="max-w-[240px] rounded-xl"
-                      onError={e => { e.target.style.display='none'; e.target.insertAdjacentHTML('afterend','<span class="text-xs text-gray-400">Image unavailable</span>'); }} />
+                    <img src={mediaUrl} alt="media" className="w-full max-w-[220px] max-h-[200px] rounded-md block object-cover"
+                      onError={e => { e.target.style.display='none'; e.target.insertAdjacentHTML('afterend','<span class="text-xs text-zinc-400">Image unavailable</span>'); }} />
                   );
                 }
 
                 return (
                   <div key={msg.id} className={`flex ${msg.sender === 'agent' ? 'justify-end' : 'justify-start'}`}>
-                    <div className={`max-w-[70%] px-4 py-2 rounded-lg shadow-sm text-[15px] leading-relaxed ${
+                    <div className={`max-w-[70%] px-3.5 py-2 rounded-lg text-[13px] leading-relaxed ${
                       msg.sender === 'agent' 
-                        ? 'bg-[#dcf8c6] text-gray-800 rounded-tr-none' 
-                        : (isComment || isLike) ? 'bg-white border border-gray-100 rounded-tl-none shadow-md' : 'bg-white text-gray-800 rounded-tl-none'
+                        ? 'bg-zinc-900 text-white' 
+                        : 'bg-white border border-zinc-200 text-zinc-800'
                     }`}>
                       {content}
-                      <div className="text-[10px] text-gray-400 text-right mt-1">
+                      <div className={`text-[10px] text-right mt-1 tabular-nums ${msg.sender === 'agent' ? 'text-zinc-400' : 'text-zinc-400'}`}>
                         {formatTime(msg.timestamp)}
                       </div>
                     </div>
@@ -852,7 +1042,7 @@ function MainApp({ currentAgent }) {
                     <button key={qr.id}
                       onClick={() => { setInputValue(qr.body); setShowQR(false); }}
                       className="text-xs bg-white border border-gray-200 hover:border-violet-400 hover:bg-violet-50 text-gray-700 rounded-lg px-2.5 py-1.5 transition-colors">
-                      <span className="font-semibold text-violet-600">{qr.title}</span>: {qr.body.slice(0, 35)}â€¦
+                      <span className="font-semibold text-violet-600">{qr.title}</span>: {qr.body.slice(0, 35)}…
                     </button>
                   ))}
                   {quickReplies.length === 0 && <p className="text-xs text-gray-400 py-1">No quick replies yet.</p>}
@@ -880,8 +1070,8 @@ function MainApp({ currentAgent }) {
             </div>
           </div>
 
-            {/* Right Sidebar (Properties OR Filters) */}
-            <div className="w-[280px] bg-white border-l border-gray-200 flex flex-col shrink-0 overflow-y-auto animate-in slide-in-from-right-4 duration-200">
+            {/* Right Sidebar (Properties) */}
+            <div className="w-[244px] bg-white border-l border-zinc-200 flex flex-col shrink-0 overflow-y-auto">
 
               <div className="px-4 py-4 border-b border-gray-100 flex items-center justify-between">
                  <h2 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Properties</h2>
@@ -912,23 +1102,45 @@ function MainApp({ currentAgent }) {
 
                 {/* Priority */}
                 <div>
-                   <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Priority</h3>
-                   <select value={convMeta?.priority || 'normal'}
-                     onChange={e => updateConvMeta({ priority: e.target.value })}
-                     className="w-full text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-white text-gray-700 font-medium focus:outline-none focus:ring-1 focus:ring-violet-300 shadow-sm">
-                     <option value="high">&#x1F534; High</option>
-                     <option value="normal">&#x1F7E1; Normal</option>
-                     <option value="low">&#x1F7E2; Low</option>
-                   </select>
+                   <h3 className="text-[11px] font-semibold text-slate-500 mb-2 uppercase tracking-wide">Priority</h3>
+                   <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70">
+                     {[
+                       { id: 'high', label: 'High', dot: 'bg-rose-500', activeCls: 'bg-white text-rose-600 shadow-xs' },
+                       { id: 'normal', label: 'Normal', dot: 'bg-amber-500', activeCls: 'bg-white text-amber-700 shadow-xs' },
+                       { id: 'low', label: 'Low', dot: 'bg-emerald-500', activeCls: 'bg-white text-emerald-700 shadow-xs' },
+                     ].map(p => {
+                       const isCur = (convMeta?.priority || 'normal') === p.id;
+                       return (
+                         <button
+                           key={p.id}
+                           type="button"
+                           onClick={() => updateConvMeta({ priority: p.id })}
+                           className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                             isCur ? p.activeCls : 'text-slate-500 hover:text-slate-700'
+                           }`}
+                         >
+                           <span className={`w-1.5 h-1.5 rounded-full ${p.dot}`} />
+                           {p.label}
+                         </button>
+                       );
+                     })}
+                   </div>
                 </div>
 
                 {/* Sentiment */}
                 <div>
-                   <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Sentiment</h3>
-                   <div className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-gray-50 font-medium flex items-center gap-2 shadow-sm">
-                     {convMeta?.sentiment === 'positive' && <><span className="text-emerald-500 text-[14px]">😊</span> Positive</>}
-                     {convMeta?.sentiment === 'negative' && <><span className="text-red-500 text-[14px]">😟</span> Negative</>}
-                     {(!convMeta?.sentiment || convMeta?.sentiment === 'neutral') && <><span className="text-gray-400 text-[14px]">😐</span> Neutral</>}
+                   <h3 className="text-[11px] font-semibold text-slate-500 mb-2 uppercase tracking-wide">Detected Sentiment</h3>
+                   <div className={`text-xs border rounded-xl px-3 py-2 font-bold flex items-center gap-2 ${
+                     convMeta?.sentiment === 'positive'
+                       ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700'
+                       : convMeta?.sentiment === 'negative'
+                         ? 'bg-rose-50/70 border-rose-200 text-rose-700'
+                         : 'bg-slate-50 border-slate-200 text-slate-600'
+                   }`}>
+                     <span className={`w-2 h-2 rounded-full ${
+                       convMeta?.sentiment === 'positive' ? 'bg-emerald-500' : convMeta?.sentiment === 'negative' ? 'bg-rose-500' : 'bg-slate-400'
+                     }`} />
+                     {convMeta?.sentiment === 'positive' ? 'Positive Tone' : convMeta?.sentiment === 'negative' ? 'Negative / Urgent' : 'Neutral Tone'}
                    </div>
                 </div>
                 
@@ -952,12 +1164,29 @@ function MainApp({ currentAgent }) {
                    </div>
                 </div>
 
-                {/* Assignment / SLA Placeholder */}
+                {/* Assignment */}
                 <div>
                    <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Assigned Agent</h3>
-                   <div className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-gray-50 text-gray-600 font-medium shadow-sm flex items-center gap-2">
-                     <User size={14} className="text-gray-400"/> 
-                     {convMeta?.assigned_to === currentAgent?.id ? currentAgent?.name : 'Unassigned'}
+                   <div className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-gray-50 text-gray-600 font-medium shadow-sm flex items-center justify-between gap-2">
+                     <span className="flex items-center gap-2 truncate">
+                       <User size={14} className="text-gray-400 shrink-0"/> 
+                       {String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent?.id)
+                         ? (currentAgent?.name || 'You')
+                         : (convMeta?.assignedTo || convMeta?.assigned_to ? `Agent #${convMeta?.assignedTo || convMeta?.assigned_to}` : 'Unassigned')}
+                     </span>
+                     {currentAgent?.id && (
+                       <button
+                         type="button"
+                         onClick={() => {
+                           const isMine = String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent.id);
+                           const nextVal = isMine ? null : String(currentAgent.id);
+                           updateConvMeta({ assigned_to: nextVal, assignedTo: nextVal });
+                         }}
+                         className="text-[10px] text-violet-600 hover:underline font-semibold shrink-0"
+                       >
+                         {String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent.id) ? 'Unassign' : 'Assign to me'}
+                       </button>
+                     )}
                    </div>
                 </div>
 
@@ -1129,8 +1358,14 @@ export default function App() {
 
   return (
     <Routes>
-      <Route path="/" element={<MainApp currentAgent={currentAgent} />} />
-      <Route path="*" element={<Navigate to="/" />} />
+      <Route path="/" element={<RootRedirect />} />
+      <Route path="/dashboard" element={<MainApp currentAgent={currentAgent} />} />
+      <Route path="/calendar" element={<MainApp currentAgent={currentAgent} />} />
+      <Route path="/chats" element={<MainApp currentAgent={currentAgent} />} />
+      <Route path="/mention" element={<MainApp currentAgent={currentAgent} />} />
+      <Route path="/mentions" element={<Navigate to="/mention" replace />} />
+      <Route path="/settings" element={<MainApp currentAgent={currentAgent} />} />
+      <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   );
 }

@@ -8,10 +8,35 @@ import {
   Smartphone, Globe, TrendingUp, MessageCircle, Heart,
   Share2, Users, Activity, RefreshCw, ChevronRight,
   Zap, Target, Clock, ArrowUpRight, ArrowDownRight,
-  Eye, Bookmark, ExternalLink, Image, Film, LayoutGrid, MousePointerClick
+  Eye, Bookmark, ExternalLink, Image, Film, LayoutGrid, MousePointerClick, AtSign
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001';
+
+// Same read-tracking key/id formula used by the Mentions page
+const MENTIONS_SEEN_KEY = 'mentions_seen_v1';
+const mentionId = (m) => String(m.id ?? m.externalId ?? `${m.platform}-${m.timestamp}-${m.authorUsername}`);
+const mentionPerson = (m) => (String(m.authorUsername || '').replace(/^@/, '').trim() || m.authorName || 'unknown').toLowerCase();
+
+function computeMentionStats(list) {
+  let seen;
+  try { seen = new Set(JSON.parse(localStorage.getItem(MENTIONS_SEEN_KEY) || '[]')); } catch { seen = new Set(); }
+  const weekAgo = new Date().getTime() - 7 * 86400000;
+  const ig = list.filter(m => m.platform === 'instagram');
+  const fb = list.filter(m => m.platform === 'facebook');
+  const recent = list.filter(m => new Date(m.timestamp).getTime() >= weekAgo);
+  return {
+    total: list.length, ig: ig.length, fb: fb.length,
+    unread: list.filter(m => !seen.has(mentionId(m))).length,
+    people: new Set(list.map(mentionPerson)).size,
+    peopleIg: new Set(ig.map(mentionPerson)).size,
+    peopleFb: new Set(fb.map(mentionPerson)).size,
+    thisWeek: recent.length,
+    thisWeekComments: recent.filter(m => m.mentionType === 'post_comment').length,
+    thisWeekTags: recent.filter(m => m.mentionType === 'post_caption').length,
+  };
+}
 
 // ─── Custom Tooltip ────────────────────────────────────────────────────────────
 const CustomTooltip = ({ active, payload, label }) => {
@@ -30,30 +55,34 @@ const CustomTooltip = ({ active, payload, label }) => {
   return null;
 };
 
-// ─── Sub-components ────────────────────────────────────────────────────────────
-function StatCard({ icon, label, value, sub, trend, trendVal, badge, badgeColor }) {
+// ─── Sub-components (Figma / Linear 1px Hairline Cell) ────────────────────────
+function StatCard({ icon, label, value, sub, trend, trendVal, badge }) {
   const up = trend === 'up';
   return (
-    <div className="bg-white rounded-xl border border-gray-100 p-4 shadow-sm hover:-translate-y-0.5 transition-transform duration-200">
-      <div className="flex items-center justify-between mb-3">
-        <div className="p-2 bg-gray-50 rounded-lg">{icon}</div>
-        <div className="flex items-center gap-1.5">
+    <div className="bg-white p-4 flex flex-col justify-between">
+      <div className="flex items-center justify-between mb-2">
+        <span className="text-[11px] text-zinc-500 font-medium truncate flex items-center gap-1.5">
+          <span className="text-zinc-400">{icon}</span>
+          {label}
+        </span>
+        <div className="flex items-center gap-1">
           {badge && (
-            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${badgeColor || 'bg-emerald-50 text-emerald-600'}`}>
+            <span className="text-[9px] font-mono-num font-medium px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-600 border border-zinc-200 uppercase">
               {badge}
             </span>
           )}
           {trendVal && (
-            <span className={`flex items-center gap-0.5 text-[11px] font-bold px-1.5 py-0.5 rounded-lg ${up ? 'bg-emerald-50 text-emerald-600' : 'bg-red-50 text-red-500'}`}>
-              {up ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+            <span className={`inline-flex items-center gap-0.5 text-[10px] font-mono-num font-semibold px-1.5 py-0.5 rounded ${up ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}`}>
+              {up ? <ArrowUpRight size={10} /> : <ArrowDownRight size={10} />}
               {trendVal}
             </span>
           )}
         </div>
       </div>
-      <p className="text-xs text-gray-500 font-medium truncate">{label}</p>
-      <p className="text-2xl font-extrabold text-gray-900 mt-0.5 truncate">{value ?? '—'}</p>
-      {sub && <p className="text-[11px] text-gray-400 mt-0.5 truncate" title={sub}>{sub}</p>}
+      <div>
+        <p className="text-[22px] font-semibold text-zinc-950 truncate tabular-nums tracking-tight leading-tight">{value ?? '—'}</p>
+        {sub && <p className="text-[11px] text-zinc-400 mt-1 truncate" title={sub}>{sub}</p>}
+      </div>
     </div>
   );
 }
@@ -145,6 +174,8 @@ export default function Dashboard({ currentAgent }) {
   const [loading, setLoading] = useState(true);
   const [lastRefreshed, setLastRefreshed] = useState(null);
   const [activeGrowthPeriod, setActiveGrowthPeriod] = useState('7d');
+  const [mentions, setMentions] = useState([]);
+  const navigate = useNavigate();
 
   // Per-account integration check
   const [hasConnections, setHasConnections] = useState(null); // null = checking
@@ -172,7 +203,13 @@ export default function Dashboard({ currentAgent }) {
       const res = await fetch(`${API_URL}${path}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      if (!res.ok) return defaultReturn;
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        if (errBody && errBody.error && !Array.isArray(defaultReturn)) {
+          return { ...defaultReturn, error: errBody.error };
+        }
+        return defaultReturn;
+      }
       return res.json();
     } catch(e) {
       return defaultReturn;
@@ -187,14 +224,16 @@ export default function Dashboard({ currentAgent }) {
   // Fetch existing analytics
   const fetchAll = useCallback(async () => {
     try {
-      const [analyticsRes, summaryRes, trendRes, hourlyRes, topUsersRes, feedRes] = await Promise.all([
+      const [analyticsRes, summaryRes, trendRes, hourlyRes, topUsersRes, feedRes, mentionsRes] = await Promise.all([
         apiFetch('/api/analytics', {}),
         apiFetch('/api/analytics/summary', {}),
         apiFetch('/api/analytics/engagement-trend', []),
         apiFetch('/api/analytics/hourly', []),
         apiFetch('/api/analytics/top-users', []),
-        apiFetch('/api/notifications', [])
+        apiFetch('/api/notifications', []),
+        apiFetch('/api/mentions', { mentions: [] })
       ]);
+      setMentions(Array.isArray(mentionsRes?.mentions) ? mentionsRes.mentions : []);
       setAnalytics(analyticsRes);
       setSummary(summaryRes);
       setEngagementTrend(Array.isArray(trendRes) ? trendRes : []);
@@ -219,11 +258,13 @@ export default function Dashboard({ currentAgent }) {
         apiFetch('/api/ig/posts?limit=12', { posts: [] }),
         apiFetch('/api/ig/top-posts?limit=6', [])
       ]);
-      if (accountRes.error) throw new Error(accountRes.error);
+      if (accountRes?.error) throw new Error(accountRes.error);
+      if (!accountRes?.profile) throw new Error('Instagram account not connected or token invalid.');
       setIgAccount(accountRes);
       setIgPosts(postsRes.posts || []);
       setIgTopPosts(Array.isArray(topPostsRes) ? topPostsRes : []);
     } catch(e) {
+      setIgAccount(null);
       setIgInsightsError(e.message);
       console.error('[IG Insights]', e.message);
     } finally {
@@ -241,11 +282,13 @@ export default function Dashboard({ currentAgent }) {
         apiFetch('/api/fb/posts?limit=12', { posts: [] }),
         apiFetch('/api/fb/top-posts?limit=6', [])
       ]);
-      if (accountRes.error) throw new Error(accountRes.error);
+      if (accountRes?.error) throw new Error(accountRes.error);
+      if (!accountRes?.profile) throw new Error('Facebook Page not connected or token invalid.');
       setFbAccount(accountRes);
       setFbPosts(postsRes.posts || []);
       setFbTopPosts(Array.isArray(topPostsRes) ? topPostsRes : []);
     } catch(e) {
+      setFbAccount(null);
       setFbInsightsError(e.message);
       console.error('[FB Insights]', e.message);
     } finally {
@@ -268,76 +311,73 @@ export default function Dashboard({ currentAgent }) {
   // Integration empty state removed per user request
 
   return (
-    <div className="flex-1 bg-[#f8f9fa] scroll-y w-full" style={{ fontFamily: "'Inter', sans-serif" }}>
+    <div className="flex-1 min-h-0 bg-[#fafafa] overflow-y-auto w-full">
 
-      {/* ── Header ── */}
-      <div className="sticky top-0 z-20 bg-[#f8f9fa]/95 backdrop-blur-sm border-b border-gray-200 px-6 py-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div>
-              <h1 className="text-lg font-extrabold tracking-tight text-gray-900">Social Analytics</h1>
-              <p className="text-xs text-gray-400">{lastRefreshed ? `Last updated ${lastRefreshed.toLocaleTimeString()}` : 'Loading...'}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              {igAccount?.profile && (
-                <div className="flex items-center gap-2 bg-gradient-to-r from-orange-50 to-pink-50 border border-pink-100 px-3 py-1.5 rounded-xl">
-                  {igAccount.profile.profilePic && (
-                    <img src={igAccount.profile.profilePic} alt="ig" className="w-6 h-6 rounded-full object-cover border border-pink-200" />
-                  )}
-                  <span className="text-xs font-bold text-pink-600">@{igAccount.profile.username}</span>
-                </div>
-              )}
-              {fbAccount?.profile && (
-                <div className="flex items-center gap-2 bg-blue-50 border border-blue-100 px-3 py-1.5 rounded-xl">
-                  {fbAccount.profile.profilePic && (
-                    <img src={fbAccount.profile.profilePic} alt="fb" className="w-6 h-6 rounded-full object-cover border border-blue-200" />
-                  )}
-                  <span className="text-xs font-bold text-blue-600">{fbAccount.profile.name}</span>
-                </div>
-              )}
-            </div>
+      {/* ── Sub-Header Toolbar (Figma-style Segmented Control + Connected Account Chips) ── */}
+      <div className="sticky top-0 z-20 bg-white border-b border-zinc-200 px-5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {/* Segmented SVG Icon Sub-tabs */}
+          <div className="flex items-center gap-0.5 bg-zinc-100 p-0.5 rounded-md border border-zinc-200/80">
+            {[
+              { key: 'overview', label: 'Overview', icon: <Activity size={13} /> },
+              { key: 'ig-insights', label: 'Instagram', icon: <Smartphone size={13} /> },
+              { key: 'fb-insights', label: 'Facebook', icon: <Globe size={13} /> },
+              { key: 'posts', label: 'Top Content', icon: <LayoutGrid size={13} /> },
+            ].map(tab => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveInsightsTab(tab.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-[5px] cursor-pointer ${
+                  activeInsightsTab === tab.key
+                    ? 'bg-white text-zinc-950 font-semibold shadow-2xs border border-zinc-200/80'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {tab.icon}
+                {tab.label}
+              </button>
+            ))}
           </div>
-          <div className="flex items-center gap-2">
-            <button onClick={() => { fetchAll(); fetchIgInsights(); fetchFbInsights(); }}
-              className="flex items-center gap-1.5 bg-white border border-gray-200 text-gray-600 text-xs font-semibold px-3 py-2 rounded-lg hover:bg-gray-50 transition-colors shadow-sm">
-              <RefreshCw size={13} /> Refresh
-            </button>
-            <div className="flex items-center gap-2 bg-white border border-gray-200 px-3 py-2 rounded-full shadow-sm">
-              <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
-              <span className="text-xs font-semibold text-gray-600 uppercase tracking-wider">Live</span>
-            </div>
-          </div>
-        </div>
 
-        {/* Sub-tabs */}
-        <div className="flex items-center gap-1 mt-2">
-          {[
-            { key: 'overview', label: '📊 Overview' },
-            { key: 'ig-insights', label: '📸 Instagram' },
-            { key: 'fb-insights', label: '📘 Facebook' },
-            { key: 'posts', label: '🖼️ Top Posts' },
-          ].map(tab => (
-            <button key={tab.key} onClick={() => setActiveInsightsTab(tab.key)}
-              className={`px-3 py-1 text-xs font-semibold rounded-lg transition-all ${
-                activeInsightsTab === tab.key
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-gray-500 hover:bg-white hover:text-gray-700'
-              }`}>
-              {tab.label}
+          <div className="flex items-center gap-2 flex-wrap">
+            {igAccount?.profile && (
+              <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-200 px-2.5 py-1 rounded-md">
+                {igAccount.profile.profilePic && (
+                  <img src={igAccount.profile.profilePic} alt="ig" className="w-4 h-4 rounded-sm object-cover" />
+                )}
+                <span className="text-[11px] font-medium text-zinc-700">@{igAccount.profile.username}</span>
+              </div>
+            )}
+            {fbAccount?.profile && (
+              <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-200 px-2.5 py-1 rounded-md">
+                {fbAccount.profile.profilePic && (
+                  <img src={fbAccount.profile.profilePic} alt="fb" className="w-4 h-4 rounded-sm object-cover" />
+                )}
+                <span className="text-[11px] font-medium text-zinc-700">{fbAccount.profile.name}</span>
+              </div>
+            )}
+            <span className="text-[11px] text-zinc-400 font-mono-num hidden lg:inline">
+              {lastRefreshed ? lastRefreshed.toLocaleTimeString() : 'Syncing...'}
+            </span>
+            <button
+              onClick={() => { fetchAll(); fetchIgInsights(); fetchFbInsights(); }}
+              className="flex items-center gap-1.5 bg-white border border-zinc-200 text-zinc-700 text-xs font-medium px-2.5 py-1 rounded-md hover:bg-zinc-50 cursor-pointer"
+            >
+              <RefreshCw size={12} /> Sync
             </button>
-          ))}
+          </div>
         </div>
       </div>
 
-      <div className="px-6 py-4 space-y-5">
+      <div className="p-5 space-y-5 max-w-[1440px] mx-auto">
 
         {/* ══════════════════════════════════════════════════════════
             TAB 1: OVERVIEW
         ══════════════════════════════════════════════════════════ */}
         {activeInsightsTab === 'overview' && (<>
 
-          {/* Row 1: Stat cards */}
-          <div className="grid grid-cols-3 gap-3">
+          {/* Row 1: Roomy 3-Column x 2-Row Hairline Metric Grid (zero label truncation) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 bg-white border border-zinc-200 rounded-lg divide-y sm:divide-x divide-zinc-200 overflow-hidden">
             <StatCard
               icon={<Smartphone size={18} className="text-pink-500" />}
               label="Instagram Followers"
@@ -387,6 +427,49 @@ export default function Dashboard({ currentAgent }) {
               badgeColor={(igAccount || fbAccount) ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-500'}
             />
           </div>
+
+          {/* Row 1b: Mentions summary (moved from the Mentions page) */}
+          {(() => {
+            const ms = computeMentionStats(mentions);
+            const cells = [
+              { label: 'Total mentions', value: ms.total, sub: `Instagram ${ms.ig} · Facebook ${ms.fb}` },
+              { label: 'Unread', value: ms.unread, sub: ms.unread > 0 ? 'Waiting for you to review' : "You're all caught up", accent: ms.unread > 0 },
+              { label: 'People', value: ms.people, sub: `Instagram ${ms.peopleIg} · Facebook ${ms.peopleFb}` },
+              { label: 'Last 7 days', value: ms.thisWeek, sub: `${ms.thisWeekComments} in comments · ${ms.thisWeekTags} tagged` },
+            ];
+            return (
+              <div className="bg-white border border-zinc-200 rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-zinc-200 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AtSign size={14} className="text-zinc-500" />
+                    <h2 className="text-[13px] font-semibold text-zinc-900">Mentions</h2>
+                    <span className="text-[11px] text-zinc-400 hidden sm:inline">People who mentioned or tagged your account</span>
+                  </div>
+                  <button
+                    onClick={() => navigate('/mention')}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-zinc-600 hover:text-zinc-900 cursor-pointer"
+                  >
+                    View all <ChevronRight size={13} />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-zinc-200">
+                  {cells.map(c => (
+                    <button
+                      key={c.label}
+                      onClick={() => navigate('/mention')}
+                      className="text-left px-4 py-3 hover:bg-zinc-50 cursor-pointer"
+                    >
+                      <p className="text-[11px] text-zinc-500 font-medium">{c.label}</p>
+                      <p className={`text-[22px] font-semibold font-mono-num leading-tight mt-1 ${c.accent ? 'text-[#0d99ff]' : 'text-zinc-950'}`}>
+                        {c.value.toLocaleString()}
+                      </p>
+                      <p className="text-[11px] text-zinc-400 mt-1 truncate">{c.sub}</p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Row 2: Follower Growth + Engagement Breakdown */}
           <div className="grid grid-cols-3 gap-5">
@@ -566,7 +649,7 @@ export default function Dashboard({ currentAgent }) {
               </button>
             </div>
           )}
-          {!igInsightsLoading && !igInsightsError && igAccount && (<>
+          {!igInsightsLoading && !igInsightsError && igAccount?.profile && (<>
 
             {/* Profile Banner */}
             <div className="bg-gradient-to-r from-orange-50 via-pink-50 to-purple-50 rounded-2xl border border-pink-100 p-5 flex items-center gap-5">
@@ -597,10 +680,10 @@ export default function Dashboard({ currentAgent }) {
             {/* 4 insight metric cards */}
             <div className="grid grid-cols-4 gap-3">
               {[
-                { label: 'Views (Today)', value: igAccount.insights.views, icon: <Eye size={18} className="text-indigo-500" />, color: 'text-indigo-600', sub: 'Total profile/post views' },
-                { label: 'Reach (Today)', value: igAccount.insights.reach, icon: <TrendingUp size={18} className="text-emerald-500" />, color: 'text-emerald-600', sub: 'Unique accounts reached' },
-                { label: 'Total Interactions', value: igAccount.insights.totalInteractions, icon: <Zap size={18} className="text-yellow-500" />, color: 'text-yellow-600', sub: 'Likes, comments, saves, shares' },
-                { label: 'Accounts Engaged', value: igAccount.insights.accountsEngaged, icon: <Users size={18} className="text-violet-500" />, color: 'text-violet-600', sub: 'Unique accounts who engaged' },
+                { label: 'Views (Today)', value: igAccount.insights?.views, icon: <Eye size={18} className="text-indigo-500" />, color: 'text-indigo-600', sub: 'Total profile/post views' },
+                { label: 'Reach (Today)', value: igAccount.insights?.reach, icon: <TrendingUp size={18} className="text-emerald-500" />, color: 'text-emerald-600', sub: 'Unique accounts reached' },
+                { label: 'Total Interactions', value: igAccount.insights?.totalInteractions, icon: <Zap size={18} className="text-yellow-500" />, color: 'text-yellow-600', sub: 'Likes, comments, saves, shares' },
+                { label: 'Accounts Engaged', value: igAccount.insights?.accountsEngaged, icon: <Users size={18} className="text-violet-500" />, color: 'text-violet-600', sub: 'Unique accounts who engaged' },
               ].map(card => (
                 <div key={card.label} className="bg-white rounded-xl border border-gray-100 shadow-sm p-4">
                   <div className="flex items-center justify-between mb-3">
@@ -708,7 +791,7 @@ export default function Dashboard({ currentAgent }) {
               </button>
             </div>
           )}
-          {!fbInsightsLoading && !fbInsightsError && fbAccount && (<>
+          {!fbInsightsLoading && !fbInsightsError && fbAccount?.profile && (<>
 
             {/* Profile Banner */}
             <div className="bg-gradient-to-r from-blue-50 via-cyan-50 to-blue-50 rounded-2xl border border-blue-100 p-5 flex items-center gap-5">
@@ -739,9 +822,9 @@ export default function Dashboard({ currentAgent }) {
             {/* 4 insight metric cards */}
             <div className="grid grid-cols-3 gap-3">
               {[
-                { label: 'Page Impressions (Today)', value: fbAccount.insights.impressions, icon: <Eye size={18} className="text-blue-500" />, color: 'text-blue-600', sub: 'Total page impressions' },
-                { label: 'Engaged Users (Today)', value: fbAccount.insights.engagedUsers, icon: <Users size={18} className="text-emerald-500" />, color: 'text-emerald-600', sub: 'Unique users who engaged' },
-                { label: 'Post Engagements (Today)', value: fbAccount.insights.postEngagements, icon: <Zap size={18} className="text-orange-500" />, color: 'text-orange-600', sub: 'Clicks, stories, and reactions' },
+                { label: 'Page Impressions (Today)', value: fbAccount.insights?.impressions, icon: <Eye size={18} className="text-blue-500" />, color: 'text-blue-600', sub: 'Total page impressions' },
+                { label: 'Engaged Users (Today)', value: fbAccount.insights?.engagedUsers, icon: <Users size={18} className="text-emerald-500" />, color: 'text-emerald-600', sub: 'Unique users who engaged' },
+                { label: 'Post Engagements (Today)', value: fbAccount.insights?.postEngagements, icon: <Zap size={18} className="text-orange-500" />, color: 'text-orange-600', sub: 'Clicks, stories, and reactions' },
               ].map(card => (
                 <div key={card.label} className="bg-white rounded-xl border border-gray-100 shadow-sm p-4">
                   <div className="flex items-center justify-between mb-3">

@@ -13,7 +13,7 @@ const { OAuth2Client } = require('google-auth-library');
 
 const JWT_SECRET         = process.env.JWT_SECRET || 'fallback_secret';
 const REFRESH_SECRET     = process.env.REFRESH_SECRET || 'refresh_fallback_secret';
-const ACCESS_EXPIRY      = '15m';
+const ACCESS_EXPIRY      = '7d';
 const REFRESH_EXPIRY     = '7d';
 const REFRESH_EXPIRY_MS  = 7 * 24 * 60 * 60 * 1000;
 const googleClient       = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
@@ -101,25 +101,26 @@ router.post('/register', async (req, res) => {
     try {
         const hash = await bcrypt.hash(password, 12);
 
-        // Each workspace gets its own Admin role
-        const org = await prisma.organization.create({ data: { name: workspaceName, domain: domainSlug } })
-            .catch(err => {
-                if (err.code === 'P2002' && err.meta?.target?.includes('domain'))
-                    throw Object.assign(new Error(`Domain "${domainSlug}" is already taken.`), { status: 400 });
-                throw err;
+        const agent = await prisma.$transaction(async (tx) => {
+            const org = await tx.organization.create({ data: { name: workspaceName, domain: domainSlug } })
+                .catch(err => {
+                    if (err.code === 'P2002' && err.meta?.target?.includes('domain'))
+                        throw Object.assign(new Error(`Domain "${domainSlug}" is already taken.`), { status: 400 });
+                    throw err;
+                });
+
+            const adminRole = await tx.role.create({
+                data: { organizationId: org.id, name: 'Admin', permissions: ['manage_agents','manage_roles','view_conversations','edit_conversations','publish_posts'] }
+            });
+            // Also create a default Agent role for this org
+            await tx.role.create({
+                data: { organizationId: org.id, name: 'Agent', permissions: ['view_conversations','edit_conversations'] }
             });
 
-        const adminRole = await prisma.role.create({
-            data: { organizationId: org.id, name: 'Admin', permissions: ['manage_agents','manage_roles','view_conversations','edit_conversations','publish_posts'] }
-        });
-        // Also create a default Agent role for this org
-        await prisma.role.create({
-            data: { organizationId: org.id, name: 'Agent', permissions: ['view_conversations','edit_conversations'] }
-        });
-
-        const agent = await prisma.agent.create({
-            data: { name, email, passwordHash: hash, roleId: adminRole.id, organizationId: org.id },
-            include: { role: true, organization: true }
+            return tx.agent.create({
+                data: { name, email, passwordHash: hash, roleId: adminRole.id, organizationId: org.id },
+                include: { role: true, organization: true }
+            });
         });
 
         const { accessToken, refreshToken } = makeTokens(agent);
@@ -211,8 +212,9 @@ router.post('/google', async (req, res) => {
 });
 
 // ── GET /api/auth/dev-login ──────────────────────────────────────────────────
-// Automatically logs in the first agent (useful for bypassing login UI)
+// Automatically logs in the first agent (restricted to non-production environments)
 router.get('/dev-login', async (req, res) => {
+    if (IS_PROD) return res.status(403).json({ error: 'Dev login is disabled in production' });
     try {
         const agent = await prisma.agent.findFirst({ include: { role: true, organization: true } });
         if (!agent) return res.status(404).json({ error: 'No agents found to auto-login' });

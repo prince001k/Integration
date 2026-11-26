@@ -14,7 +14,10 @@ async function authenticateToken(req, res, next) {
     if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'No token' });
     try {
         const decoded = jwt.verify(auth.slice(7), JWT_SECRET);
-        const agent = await prisma.agent.findUnique({ where: { id: decoded.id } });
+        const agent = await prisma.agent.findUnique({
+            where: { id: decoded.id },
+            include: { role: true }
+        });
         if (!agent || !agent.organizationId) return res.status(401).json({ error: 'Agent or organization not found' });
         req.user = agent;
 
@@ -25,14 +28,21 @@ async function authenticateToken(req, res, next) {
                     async $allOperations({ model, operation, args, query }) {
                         const orgModels = [
                             'Role', 'Agent', 'SocialConnection',
-                            'User', 'FbUser', 'FbVideoComment',
+                            'User', 'Message', 'FbUser', 'FbMessage', 'FbVideoComment',
                             'SocialMetric', 'QuickReply', 'ScheduledPost',
-                            'IgPostInsight', 'FbPostInsight'
+                            'IgPostInsight', 'FbPostInsight', 'Mention'
                         ];
                         if (!orgModels.includes(model)) return query(args);
 
                         args = args || {};
-                        if (['findUnique','findFirst','findMany','update','updateMany','delete','deleteMany','count'].includes(operation)) {
+                        if (operation === 'findUnique' || operation === 'findUniqueOrThrow') {
+                            const result = await query(args);
+                            if (result && result.organizationId != null && result.organizationId !== agent.organizationId) {
+                                return null;
+                            }
+                            return result;
+                        }
+                        if (['findFirst','findFirstOrThrow','findMany','update','updateMany','delete','deleteMany','count','aggregate','groupBy'].includes(operation)) {
                             args.where = { ...args.where, organizationId: agent.organizationId };
                         }
                         if (['create','createMany'].includes(operation)) {
@@ -40,8 +50,8 @@ async function authenticateToken(req, res, next) {
                             else if (args.data)           args.data.organizationId = agent.organizationId;
                         }
                         if (operation === 'upsert') {
-                            args.where = { ...args.where, organizationId: agent.organizationId };
                             if (args.create) args.create.organizationId = agent.organizationId;
+                            if (args.update) args.update.organizationId = agent.organizationId;
                         }
                         return query(args);
                     }
@@ -54,13 +64,26 @@ async function authenticateToken(req, res, next) {
     }
 }
 
-/** Require Admin role for sensitive operations */
-function requireAdmin(req, res, next) {
-    const perms = req.user?.permissions || [];
-    // If permissions is stored as JSON array on the role we need to get it from token
-    // We'll rely on DB check; for now just check roleId is set
-    if (!req.user?.roleId) return res.status(403).json({ error: 'Admin access required' });
-    next();
+/** Check if the authenticated user has a specific permission (or is Admin) */
+function requirePermission(permission) {
+    return (req, res, next) => {
+        const roleName = req.user?.role?.name?.toLowerCase();
+        const perms = Array.isArray(req.user?.role?.permissions) ? req.user.role.permissions : [];
+        if (roleName === 'admin' || perms.includes(permission)) {
+            return next();
+        }
+        return res.status(403).json({ error: `Permission "${permission}" required` });
+    };
 }
 
-module.exports = { authenticateToken, requireAdmin };
+/** Require Admin role for sensitive operations */
+function requireAdmin(req, res, next) {
+    const roleName = req.user?.role?.name?.toLowerCase();
+    const perms = Array.isArray(req.user?.role?.permissions) ? req.user.role.permissions : [];
+    if (roleName === 'admin' || perms.includes('manage_roles') || perms.includes('manage_agents')) {
+        return next();
+    }
+    return res.status(403).json({ error: 'Admin access required' });
+}
+
+module.exports = { authenticateToken, requireAdmin, requirePermission };

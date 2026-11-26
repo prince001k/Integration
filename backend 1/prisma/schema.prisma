@@ -29,6 +29,7 @@ model Organization {
   scheduledPosts   ScheduledPost[]
   igPostInsights   IgPostInsight[]
   fbPostInsights   FbPostInsight[]
+  mentions         Mention[]
 
   @@map("organizations")
 }
@@ -253,4 +254,30 @@ model FbPostInsight {
   organization   Organization? @relation(fields: [organizationId], references: [id])
 
   @@map("fb_post_insights")
+}
+
+// ─── Mentions (Post Caption Mentions & Comment Mentions) ──────────────────────
+
+model Mention {
+  id             Int           @id @default(autoincrement())
+  organizationId Int?          @map("organization_id")
+  externalId     String        @unique @map("external_id")
+  platform       String        // 'instagram' | 'facebook'
+  mentionType    String        @map("mention_type") // 'post_caption' | 'post_comment'
+  authorId       String?       @map("author_id")
+  authorName     String        @map("author_name")
+  authorUsername String?       @map("author_username")
+  authorAvatar   String?       @map("author_avatar")
+  text           String?
+  postId         String?       @map("post_id")
+  postCaption    String?       @map("post_caption")
+  postAuthor     String?       @map("post_author")
+  postMediaUrl   String?       @map("post_media_url")
+  postMediaType  String?       @map("post_media_type")
+  postPermalink  String?       @map("post_permalink")
+  timestamp      DateTime      @default(now())
+  createdAt      DateTime      @default(now()) @map("created_at")
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  @@map("mentions")
 }

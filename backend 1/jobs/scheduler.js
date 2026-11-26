@@ -92,12 +92,21 @@ module.exports = function startJobs(io) {
                     if (!post.organizationId) throw new Error('Post has no organizationId');
 
                     // Get the correct token for this post's org + platform
-                    const connection = await prisma.socialConnection.findFirst({
-                        where: {
-                            organizationId: post.organizationId,
-                            platform: post.platform
-                        }
+                    let connection = await prisma.socialConnection.findFirst({
+                        where: post.platform === 'instagram'
+                            ? { organizationId: post.organizationId, OR: [{ platform: 'instagram' }, { igAccountId: { not: null } }] }
+                            : { organizationId: post.organizationId, platform: 'facebook' }
                     });
+
+                    // Fallback to .env tokens if configured
+                    if (!connection && (process.env.META_ACCESS_TOKEN || process.env.FB_PAGE_ACCESS_TOKEN)) {
+                        connection = {
+                            organizationId: post.organizationId,
+                            platform: post.platform,
+                            pageAccessToken: (process.env.FB_PAGE_ACCESS_TOKEN || process.env.META_ACCESS_TOKEN || '').trim(),
+                            userAccessToken: (process.env.META_ACCESS_TOKEN || '').trim().replace(/^"|"$/g, '')
+                        };
+                    }
 
                     if (!connection) {
                         console.warn(`[Scheduler] No ${post.platform} connection for org ${post.organizationId}, post ${post.id}`);
