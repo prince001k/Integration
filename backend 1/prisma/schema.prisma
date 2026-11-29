@@ -30,6 +30,7 @@ model Organization {
   igPostInsights   IgPostInsight[]
   fbPostInsights   FbPostInsight[]
   mentions         Mention[]
+  ticketFields     TicketField[]
 
   @@map("organizations")
 }
@@ -110,6 +111,7 @@ model Message {
   userId         String    @map("user_id")
   text           String?
   sender         String    // 'agent' | 'customer'
+  mid            String?
   timestamp      DateTime  @default(now())
   user           User      @relation(fields: [userId], references: [id])
 
@@ -254,6 +256,38 @@ model FbPostInsight {
   organization   Organization? @relation(fields: [organizationId], references: [id])
 
   @@map("fb_post_insights")
+}
+
+// ─── Ticket Fields (Custom Properties) ───────────────────────────────────────
+
+model TicketField {
+  id              Int                  @id @default(autoincrement())
+  organizationId  Int?                 @map("organization_id")
+  label           String               // e.g. "Order ID", "Issue Type"
+  fieldType       String               @default("text") @map("field_type") // 'text' | 'textarea' | 'dropdown' | 'number' | 'decimal' | 'date' | 'checkbox'
+  options         Json                 @default("[]") // For dropdown: array of string options
+  position        Int                  @default(0)   // Drag-and-drop order
+  required        Boolean              @default(false)
+  isDefault       Boolean              @default(false) @map("is_default")
+  defaultKey      String?              @map("default_key") // 'type' | 'source' | 'sentiment'
+  allowAddOptions Boolean              @default(true)  @map("allow_add_options")
+  createdAt       DateTime             @default(now()) @map("created_at")
+  organization    Organization?        @relation(fields: [organizationId], references: [id])
+  values          TicketFieldValue[]
+
+  @@map("ticket_fields")
+}
+
+model TicketFieldValue {
+  id             Int           @id @default(autoincrement())
+  fieldId        Int           @map("field_id")
+  conversationId String        @map("conversation_id") // userId (Instagram or FB)
+  platform       String        @default("instagram")   // 'instagram' | 'facebook'
+  value          String?
+  field          TicketField   @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldId, conversationId, platform])
+  @@map("ticket_field_values")
 }
 
 // ─── Mentions (Post Caption Mentions & Comment Mentions) ──────────────────────

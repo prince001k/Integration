@@ -30,7 +30,7 @@ async function authenticateToken(req, res, next) {
                             'Role', 'Agent', 'SocialConnection',
                             'User', 'Message', 'FbUser', 'FbMessage', 'FbVideoComment',
                             'SocialMetric', 'QuickReply', 'ScheduledPost',
-                            'IgPostInsight', 'FbPostInsight', 'Mention'
+                            'IgPostInsight', 'FbPostInsight', 'Mention', 'TicketField'
                         ];
                         if (!orgModels.includes(model)) return query(args);
 

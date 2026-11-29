@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "nodemon -e js,mjs,cjs,json,env server.js"
+    "dev": "nodemon --delay 1 -e js,mjs,cjs,json,env server.js"
   },
   "keywords": [],
   "author": "",

@@ -30,6 +30,12 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
+  @media (min-width: 768px) {
+    html {
+      zoom: 0.85;
+    }
+  }
+
   body, #root {
     margin: 0;
     padding: 0;

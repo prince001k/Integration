@@ -83,11 +83,11 @@ function HighlightedText({ text }) {
 }
 
 function Avatar({ src, name, size = 32 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState(null);
   const initials = (name || '?').replace(/[^A-Za-z0-9 ]/g, '').trim().slice(0, 2).toUpperCase() || '?';
   const style = { width: size, height: size };
-  if (src && !failed) {
-    return <img src={src} alt={name} style={style} onError={() => setFailed(true)} className="rounded-full object-cover border border-zinc-200 shrink-0" />;
+  if (src && failedSrc !== src) {
+    return <img src={src} alt={name} style={style} referrerPolicy="no-referrer" onError={() => setFailedSrc(src)} className="rounded-full object-cover border border-zinc-200 shrink-0" />;
   }
   return (
     <div style={style} className="rounded-full bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-600 text-[11px] font-semibold shrink-0">
@@ -97,14 +97,15 @@ function Avatar({ src, name, size = 32 }) {
 }
 
 function PostThumb({ url, isVideo, size = 48 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState(null);
   const style = { width: size, height: size };
-  if (url && !failed) {
+  const isVideoFile = /\.(mp4|mov|webm)(\?.*)?$/i.test(url || '');
+  if (url && failedUrl !== url) {
     return (
-      <div style={style} className="rounded-md overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0">
-        {isVideo
-          ? <video src={url} className="w-full h-full object-cover" muted playsInline onError={() => setFailed(true)} />
-          : <img src={url} alt="Post" className="w-full h-full object-cover" onError={() => setFailed(true)} />}
+      <div style={style} className="rounded-md overflow-hidden bg-zinc-100 border border-zinc-200 shrink-0 relative">
+        {isVideoFile
+          ? <video src={url} className="w-full h-full object-cover" muted playsInline onError={() => setFailedUrl(url)} />
+          : <img src={url} alt="Post" referrerPolicy="no-referrer" className="w-full h-full object-cover" onError={() => setFailedUrl(url)} />}
       </div>
     );
   }
@@ -119,10 +120,16 @@ const isVideoPost = (m) =>
   ['VIDEO', 'REEL', 'REELS'].includes(String(m.postMediaType || '').toUpperCase())
   || /\.(mp4|mov)(\?.*)?$/i.test(m.postMediaUrl || '');
 
+const formatPostAuthor = (m) => {
+  const owner = cleanHandle(m.postAuthor);
+  if (!owner) return null;
+  return m.platform === 'instagram' ? `@${owner}` : owner;
+};
+
 function actionText(m) {
   if (m.mentionType === 'post_caption') return 'tagged you in their post';
-  const owner = cleanHandle(m.postAuthor);
-  return owner ? `commented on @${owner}'s post` : 'mentioned you in a comment';
+  const owner = formatPostAuthor(m);
+  return owner ? `commented on ${owner}'s post` : 'mentioned you in a comment';
 }
 
 // ─── Compact list row (≈56px, so 10+ fit on screen) ───────────────────────────
@@ -169,6 +176,7 @@ function MentionDetail({ item, related, relatedTotal, unread, onClose, onToggleR
   const name = displayName(item);
   const handle = cleanHandle(item.authorUsername);
   const postOwner = cleanHandle(item.postAuthor);
+  const formattedPostOwner = formatPostAuthor(item);
   const isVideo = isVideoPost(item);
   const postLink = item.postPermalink || (isIg && postOwner ? `https://www.instagram.com/${postOwner}/` : null);
   const profileLink = isIg && handle ? `https://www.instagram.com/${handle}/` : null;
@@ -215,7 +223,7 @@ function MentionDetail({ item, related, relatedTotal, unread, onClose, onToggleR
           <p className="text-[13px] text-zinc-700 leading-5">
             <span className="font-semibold text-zinc-900">{name}</span>{' '}
             {isTag ? 'tagged you in their post' : (
-              <>mentioned you in a comment{postOwner ? <> on <span className="font-semibold text-zinc-900">@{postOwner}</span>&apos;s post</> : ' on a post'}</>
+              <>mentioned you in a comment{formattedPostOwner ? <> on <span className="font-semibold text-zinc-900">{formattedPostOwner}</span>&apos;s post</> : ' on a post'}</>
             )}
           </p>
           <p className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-500">
@@ -243,7 +251,7 @@ function MentionDetail({ item, related, relatedTotal, unread, onClose, onToggleR
             <PostThumb url={item.postMediaUrl} isVideo={isVideo} size={56} />
             <div className="flex-1 min-w-0">
               <p className="text-xs font-medium text-zinc-800 truncate">
-                {isTag ? `${name}'s post` : postOwner ? `@${postOwner}'s post` : 'Post'}
+                {isTag ? `${name}'s post` : formattedPostOwner ? `${formattedPostOwner}'s post` : 'Post'}
                 <span className="text-zinc-400 font-normal"> · {isVideo ? 'Reel / Video' : 'Photo'}</span>
               </p>
               <p className="text-xs text-zinc-500 mt-1 line-clamp-2">{item.postCaption || 'No caption'}</p>
@@ -326,8 +334,8 @@ export default function MentionsTab() {
     }
   }, []);
 
-  const syncLiveMentions = useCallback(async () => {
-    setSyncing(true);
+  const syncLiveMentions = useCallback(async (silent = false) => {
+    if (!silent) setSyncing(true);
     try {
       const res = await authenticatedFetch(`${API_URL}/api/mentions/sync`, { method: 'POST' });
       if (res.ok) {
@@ -339,17 +347,27 @@ export default function MentionsTab() {
     } catch (err) {
       console.error('Error syncing mentions:', err);
     } finally {
-      setSyncing(false);
+      if (!silent) setSyncing(false);
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchMentions().then(() => syncLiveMentions());
+    fetchMentions().then(() => syncLiveMentions(false));
+
+    // Real-time Socket.IO updates
     const sock = io(API_URL);
     const handleNewMention = () => fetchMentions();
     sock.on('new_mention', handleNewMention);
+
+    // Auto-sync every 15s and when tab regains focus so users never need to click "Check for new" manually
+    const interval = setInterval(() => syncLiveMentions(true), 15000);
+    const handleFocus = () => syncLiveMentions(true);
+    window.addEventListener('focus', handleFocus);
+
     return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
       sock.off('new_mention', handleNewMention);
       sock.disconnect();
     };
@@ -529,7 +547,7 @@ export default function MentionsTab() {
               <CheckCheck size={13} /> Mark all read
             </button>
             <button
-              onClick={syncLiveMentions}
+              onClick={() => syncLiveMentions(false)}
               disabled={syncing}
               className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-xs font-medium text-white cursor-pointer"
             >
@@ -728,10 +746,10 @@ export default function MentionsTab() {
           </div>
         </div>
 
-        {/* Detail pane — docked on large screens, slide-over on small screens */}
+        {/* Detail pane — docked on desktop/laptop screens, slide-over on small screens */}
         {view === 'feed' && (
           <aside
-            className={`${selectedItem ? 'flex' : 'hidden xl:flex'} fixed inset-0 z-40 xl:static xl:z-auto xl:w-[400px] xl:shrink-0 bg-white xl:border-l border-zinc-200 flex-col`}
+            className={`${selectedItem ? 'flex' : 'hidden lg:flex'} fixed inset-0 z-40 lg:static lg:z-auto lg:w-[380px] lg:shrink-0 bg-white lg:border-l border-zinc-200 flex-col`}
           >
             {selectedItem ? (
               <MentionDetail

@@ -287,8 +287,78 @@ async function publishPost(post, connection) {
     }
 }
 
+function decodeHtmlEntities(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+        .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#039;|&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim();
+}
+
+function extractMetaContent(html, attrName, attrValue) {
+    const escaped = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const r1 = new RegExp(`<meta[^>]+${attrName}=["']${escaped}["'][^>]+content=["']([^"']*)["']`, 'i');
+    const r2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+${attrName}=["']${escaped}["']`, 'i');
+    const m = html.match(r1) || html.match(r2);
+    return m ? decodeHtmlEntities(m[1]) : null;
+}
+
+/**
+ * Fallback OpenGraph lookup for public Facebook posts/reels when Graph API
+ * denies read access (#10 / #200) on third-party Pages.
+ */
+async function fetchFacebookPostOpenGraph(postUrlOrId) {
+    if (!postUrlOrId) return {};
+    const targetUrl = String(postUrlOrId).startsWith('http')
+        ? String(postUrlOrId)
+        : `https://www.facebook.com/${postUrlOrId}`;
+    try {
+        const res = await fetch(targetUrl, {
+            headers: { 'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' },
+            signal: AbortSignal.timeout(8000)
+        });
+        const html = await res.text();
+        if (!html) return {};
+
+        const ogImage = extractMetaContent(html, 'property', 'og:image')
+            || extractMetaContent(html, 'name', 'twitter:image');
+        const ogUrl = extractMetaContent(html, 'property', 'og:url');
+        const ogType = extractMetaContent(html, 'property', 'og:type');
+        const ogTitle = extractMetaContent(html, 'property', 'og:title');
+        const ogDesc = extractMetaContent(html, 'property', 'og:description')
+            || extractMetaContent(html, 'name', 'description');
+
+        let postAuthor = null;
+        if (ogTitle && ogTitle.includes(' | ')) {
+            const lastSeg = ogTitle.split(' | ').pop().trim();
+            if (lastSeg && !/^facebook$/i.test(lastSeg)) postAuthor = lastSeg;
+        }
+
+        const canonicalUrl = ogUrl || targetUrl;
+        let postMediaType = null;
+        if (canonicalUrl.includes('/reel/')) postMediaType = 'REEL';
+        else if ((ogType || '').toLowerCase().startsWith('video')) postMediaType = 'VIDEO';
+
+        const isPlaceholderLogo = ogImage && /fb_icon|rsrc\.php\/v\d+\/.*facebook/i.test(ogImage);
+        return {
+            postMediaUrl: (ogImage && !isPlaceholderLogo) ? ogImage : null,
+            postPermalink: ogUrl || null,
+            postCaption: ogDesc || null,
+            postAuthor,
+            postMediaType
+        };
+    } catch {
+        return {};
+    }
+}
+
 module.exports = {
     getFacebookUserProfile, getInstagramUserProfile, getInstagramMediaDetails,
-    fetchIgFollowers, fetchFbFollowers, publishPost,
+    fetchIgFollowers, fetchFbFollowers, publishPost, fetchFacebookPostOpenGraph,
     IG_GRAPH, FB_GRAPH
 };

@@ -129,3 +129,11 @@ server.listen(PORT, () => {
     console.log(`   Facebook webhook:  ${PUBLIC_URL}/fb/webhook`);
     console.log(`   Connected to PostgreSQL via Prisma ORM`);
 });
+
+const shutdown = () => {
+    io.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 500).unref();
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

@@ -123,6 +123,13 @@ function MainApp({ currentAgent }) {
   const [globalNotifications, setGlobalNotifications] = useState([]);
   const [convMeta, setConvMeta] = useState(null); // priority, tags, sentiment, slaBreached, assignedTo
   const [quickReplies, setQuickReplies] = useState([]);
+
+  // ── Ticket Fields & Properties controls ───────────────────────
+  const [ticketFields, setTicketFields] = useState([]);
+  const [ticketFieldValues, setTicketFieldValues] = useState({}); // { fieldId: value }
+  const [agentsList, setAgentsList] = useState([]);
+  const [tagInput, setTagInput] = useState('');
+  const [showTagSuggestions, setShowTagSuggestions] = useState(false);
   const [showQR, setShowQR] = useState(false);
   const [summary, setSummary] = useState(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
@@ -268,12 +275,35 @@ function MainApp({ currentAgent }) {
   useEffect(() => {
     setConvMeta(null);
     setSummary(null);
+    setTicketFieldValues({});
     if (!activeUserId) return;
     const activeUser = usersRef.current.find(u => u.id === activeUserId);
     const platform = activeUser?.platform || 'instagram';
     authenticatedFetch(`${API_URL}/api/conversation/${platform}/${activeUserId}`)
       .then(r => r.json()).then(setConvMeta).catch(() => {});
+    // Fetch ticket field values for this conversation
+    authenticatedFetch(`${API_URL}/api/ticket-field-values/${activeUserId}?platform=${platform}`)
+      .then(r => r.ok ? r.json() : [])
+      .then(vals => {
+        const map = {};
+        (Array.isArray(vals) ? vals : []).forEach(v => { map[v.fieldId] = v.value ?? ''; });
+        setTicketFieldValues(map);
+      }).catch(() => {});
   }, [activeUserId]);
+
+  // Fetch ticket field definitions & agents on load and whenever entering chats
+  useEffect(() => {
+    if (activeTab === 'chats' || ticketFields.length === 0) {
+      authenticatedFetch(`${API_URL}/api/ticket-fields`)
+        .then(r => r.ok ? r.json() : [])
+        .then(d => setTicketFields(Array.isArray(d) ? d : []))
+        .catch(() => {});
+      authenticatedFetch(`${API_URL}/api/agents`)
+        .then(r => r.ok ? r.json() : [])
+        .then(d => setAgentsList(Array.isArray(d) ? d : []))
+        .catch(() => {});
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     authenticatedFetch(`${API_URL}/api/quick-replies`).then(r => r.json()).then(setQuickReplies).catch(() => {});
@@ -288,6 +318,21 @@ function MainApp({ currentAgent }) {
     });
     setConvMeta(prev => ({ ...prev, ...updates }));
     fetchUsers();
+  };
+
+  // Save a single custom ticket field value
+  const updateTicketFieldValue = async (fieldId, value) => {
+    if (!activeUserId) return;
+    const activeUser = usersRef.current.find(u => u.id === activeUserId);
+    const platform = activeUser?.platform || 'instagram';
+    setTicketFieldValues(prev => ({ ...prev, [fieldId]: value }));
+    try {
+      await authenticatedFetch(`${API_URL}/api/ticket-field-values`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fieldId, conversationId: activeUserId, platform, value }),
+      });
+    } catch (e) { console.error('Failed to save field value', e); }
   };
 
   const fetchSummary = async () => {
@@ -458,7 +503,7 @@ function MainApp({ currentAgent }) {
   const activeUser = users.find(u => u.id === activeUserId);
 
   return (
-    <div className="flex h-screen w-full bg-[#fafafa] text-zinc-900 overflow-hidden">
+    <div className="flex h-full w-full bg-[#fafafa] text-zinc-900 overflow-hidden">
       
       {/* ─── FIGMA / LINEAR STYLE LEFT WORKBENCH SIDEBAR ─── */}
       <aside className="w-[184px] bg-[#f4f4f5] flex flex-col border-r border-zinc-200 shrink-0 z-30 select-none">
@@ -469,11 +514,11 @@ function MainApp({ currentAgent }) {
             className="flex items-center gap-2.5 min-w-0 cursor-pointer"
           >
             <div className="w-6 h-6 rounded-[5px] bg-zinc-900 flex items-center justify-center text-white font-semibold text-xs shrink-0">
-              {(currentAgent?.workspaceName || currentAgent?.domain || 'I').charAt(0).toUpperCase()}
+              N
             </div>
             <div className="min-w-0">
               <p className="text-[13px] font-semibold text-zinc-900 truncate leading-none">
-                {currentAgent?.workspaceName || 'Integration'}
+                NEXUS
               </p>
             </div>
           </div>
@@ -582,7 +627,7 @@ function MainApp({ currentAgent }) {
           <div className="flex items-center gap-3 min-w-0">
             <div className="flex items-center gap-2 text-[13px]">
               <span className="text-zinc-400 font-medium hidden sm:inline">
-                {currentAgent?.workspaceName || 'Workspace'}
+                NEXUS
               </span>
               <span className="text-zinc-300 hidden sm:inline">/</span>
               <h1 className="text-[13px] font-semibold text-zinc-900 tracking-tight">
@@ -1073,16 +1118,26 @@ function MainApp({ currentAgent }) {
             {/* Right Sidebar (Properties) */}
             <div className="w-[244px] bg-white border-l border-zinc-200 flex flex-col shrink-0 overflow-y-auto">
 
-              <div className="px-4 py-4 border-b border-gray-100 flex items-center justify-between">
-                 <h2 className="text-xs font-bold text-gray-400 uppercase tracking-wider">Properties</h2>
+              <div className="px-4 py-3.5 border-b border-zinc-100 flex items-center justify-between">
+                 <h2 className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">Properties</h2>
+                 {(currentAgent?.role?.toLowerCase() === 'admin' || currentAgent?.permissions?.includes('manage_roles')) && (
+                   <button
+                     type="button"
+                     onClick={() => navigate('/settings?tab=ticket-fields')}
+                     title="Configure Ticket Fields"
+                     className="p-1 rounded text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors cursor-pointer"
+                   >
+                     <Settings size={13} />
+                   </button>
+                 )}
               </div>
-              <div className="p-4 space-y-6">
+              <div className="p-4 space-y-4">
                 
                 {/* Contact Info */}
                 <div>
-                   <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Contact Info</h3>
+                   <h3 className="text-[10.5px] font-semibold text-zinc-500 mb-2 uppercase tracking-wide">Contact Info</h3>
                    <div className="flex items-center gap-3">
-                     <div className="w-10 h-10 rounded-full overflow-hidden bg-gradient-to-tr from-purple-400 to-pink-400 flex items-center justify-center text-white text-sm font-bold">
+                     <div className="w-9 h-9 rounded-full overflow-hidden bg-zinc-100 border border-zinc-200 flex items-center justify-center text-zinc-700 text-xs font-bold shrink-0">
                        {activeUser?.profilePic ? (
                          <img src={activeUser.profilePic} alt="profile" className="w-full h-full object-cover"
                            onError={(e) => { e.target.style.display='none'; e.target.nextSibling.style.display='flex'; }} />
@@ -1091,8 +1146,8 @@ function MainApp({ currentAgent }) {
                        )}
                      </div>
                      <div className="min-w-0 flex-1">
-                       <p className="text-sm font-bold text-gray-800 truncate">{activeUser?.name}</p>
-                       <p className="text-xs text-gray-500 flex items-center gap-1">
+                       <p className="text-[13px] font-bold text-zinc-900 truncate">{activeUser?.name}</p>
+                       <p className="text-[11px] text-zinc-500 flex items-center gap-1">
                          {activeUser?.platform === 'facebook' ? <Globe size={10} className="text-blue-500"/> : <Smartphone size={10} className="text-pink-500"/>}
                          {activeUser?.platform === 'facebook' ? 'Facebook User' : 'Instagram User'}
                        </p>
@@ -1100,95 +1155,220 @@ function MainApp({ currentAgent }) {
                    </div>
                 </div>
 
-                {/* Priority */}
+                {/* Priority (Dropdown) */}
                 <div>
-                   <h3 className="text-[11px] font-semibold text-slate-500 mb-2 uppercase tracking-wide">Priority</h3>
-                   <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200/70">
-                     {[
-                       { id: 'high', label: 'High', dot: 'bg-rose-500', activeCls: 'bg-white text-rose-600 shadow-xs' },
-                       { id: 'normal', label: 'Normal', dot: 'bg-amber-500', activeCls: 'bg-white text-amber-700 shadow-xs' },
-                       { id: 'low', label: 'Low', dot: 'bg-emerald-500', activeCls: 'bg-white text-emerald-700 shadow-xs' },
-                     ].map(p => {
-                       const isCur = (convMeta?.priority || 'normal') === p.id;
-                       return (
-                         <button
-                           key={p.id}
-                           type="button"
-                           onClick={() => updateConvMeta({ priority: p.id })}
-                           className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                             isCur ? p.activeCls : 'text-slate-500 hover:text-slate-700'
-                           }`}
-                         >
-                           <span className={`w-1.5 h-1.5 rounded-full ${p.dot}`} />
-                           {p.label}
-                         </button>
-                       );
-                     })}
-                   </div>
+                  <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                    Priority
+                  </label>
+                  <select
+                    value={convMeta?.priority || 'normal'}
+                    onChange={e => updateConvMeta({ priority: e.target.value })}
+                    className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400 cursor-pointer"
+                  >
+                    <option value="low">Low</option>
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                  </select>
                 </div>
 
-                {/* Sentiment */}
-                <div>
-                   <h3 className="text-[11px] font-semibold text-slate-500 mb-2 uppercase tracking-wide">Detected Sentiment</h3>
-                   <div className={`text-xs border rounded-xl px-3 py-2 font-bold flex items-center gap-2 ${
-                     convMeta?.sentiment === 'positive'
-                       ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700'
-                       : convMeta?.sentiment === 'negative'
-                         ? 'bg-rose-50/70 border-rose-200 text-rose-700'
-                         : 'bg-slate-50 border-slate-200 text-slate-600'
-                   }`}>
-                     <span className={`w-2 h-2 rounded-full ${
-                       convMeta?.sentiment === 'positive' ? 'bg-emerald-500' : convMeta?.sentiment === 'negative' ? 'bg-rose-500' : 'bg-slate-400'
-                     }`} />
-                     {convMeta?.sentiment === 'positive' ? 'Positive Tone' : convMeta?.sentiment === 'negative' ? 'Negative / Urgent' : 'Neutral Tone'}
-                   </div>
-                </div>
-                
-                {/* Tags */}
-                <div>
-                   <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Tags</h3>
-                   <div className="flex items-center gap-1.5 flex-wrap">
-                     {['Complaint','Inquiry','Feedback','Order','Pricing'].map(tag => (
-                       <button key={tag}
-                         onClick={() => {
-                           const cur = convMeta?.tags || [];
-                           const next = cur.includes(tag) ? cur.filter(t => t !== tag) : [...cur, tag];
-                           updateConvMeta({ tags: next });
-                         }}
-                         className={`text-[10px] px-2.5 py-1 rounded border shadow-sm font-semibold transition-colors ${
-                           (convMeta?.tags || []).includes(tag)
-                             ? 'bg-violet-100 text-violet-700 border-violet-200'
-                             : 'bg-white text-gray-600 border-gray-200 hover:border-violet-300'
-                         }`}>{tag}</button>
-                     ))}
-                   </div>
+                {/* Tags (Freshdesk chip input style — Image 7) */}
+                <div className="relative">
+                  <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                    Tags
+                  </label>
+                  <div className="w-full border border-zinc-200 rounded-md px-2 py-1.5 bg-white focus-within:border-indigo-400 flex flex-wrap items-center gap-1.5 min-h-[34px]">
+                    {(convMeta?.tags || []).map(tag => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 bg-zinc-100 text-zinc-800 text-[11px] font-medium px-2 py-0.5 rounded"
+                      >
+                        {tag}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = (convMeta?.tags || []).filter(t => t !== tag);
+                            updateConvMeta({ tags: next });
+                          }}
+                          className="text-zinc-500 hover:text-zinc-900 cursor-pointer leading-none"
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                    <input
+                      type="text"
+                      value={tagInput}
+                      placeholder={(convMeta?.tags || []).length === 0 ? 'Add tag...' : ''}
+                      onFocus={() => setShowTagSuggestions(true)}
+                      onBlur={() => setTimeout(() => setShowTagSuggestions(false), 150)}
+                      onChange={e => { setTagInput(e.target.value); setShowTagSuggestions(true); }}
+                      onKeyDown={e => {
+                        if ((e.key === 'Enter' || e.key === ',') && tagInput.trim()) {
+                          e.preventDefault();
+                          const clean = tagInput.replace(/,/g, '').trim();
+                          const cur = convMeta?.tags || [];
+                          if (clean && !cur.includes(clean)) {
+                            updateConvMeta({ tags: [...cur, clean] });
+                          }
+                          setTagInput('');
+                        } else if (e.key === 'Backspace' && !tagInput && (convMeta?.tags || []).length > 0) {
+                          const cur = convMeta?.tags || [];
+                          updateConvMeta({ tags: cur.slice(0, -1) });
+                        }
+                      }}
+                      className="flex-1 min-w-[60px] text-xs text-zinc-800 placeholder:text-zinc-400 bg-transparent focus:outline-none py-0.5"
+                    />
+                  </div>
+                  {showTagSuggestions && (() => {
+                    const preset = ['Complaint', 'Inquiry', 'Feedback', 'Order', 'Pricing'];
+                    const cur = convMeta?.tags || [];
+                    const q = tagInput.trim().toLowerCase();
+                    const suggestions = preset.filter(t => !cur.includes(t) && (!q || t.toLowerCase().includes(q)));
+                    const canAddCustom = tagInput.trim() && !cur.includes(tagInput.trim()) && !preset.some(t => t.toLowerCase() === q);
+                    if (suggestions.length === 0 && !canAddCustom) return null;
+                    return (
+                      <div className="absolute left-0 right-0 mt-1 bg-white border border-zinc-200 rounded-md shadow-md z-20 py-1 max-h-36 overflow-y-auto">
+                        {canAddCustom && (
+                          <button
+                            type="button"
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              updateConvMeta({ tags: [...cur, tagInput.trim()] });
+                              setTagInput('');
+                              setShowTagSuggestions(false);
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 text-xs text-indigo-600 font-medium hover:bg-zinc-50 cursor-pointer"
+                          >
+                            + Add &quot;{tagInput.trim()}&quot;
+                          </button>
+                        )}
+                        {suggestions.map(s => (
+                          <button
+                            key={s}
+                            type="button"
+                            onMouseDown={e => {
+                              e.preventDefault();
+                              updateConvMeta({ tags: [...cur, s] });
+                              setTagInput('');
+                            }}
+                            className="w-full text-left px-2.5 py-1.5 text-xs text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                {/* Assignment */}
+                {/* Assigned Agent (Dropdown) */}
                 <div>
-                   <h3 className="text-[11px] font-semibold text-gray-500 mb-2 uppercase tracking-wide">Assigned Agent</h3>
-                   <div className="text-xs border border-gray-200 rounded-md px-2.5 py-1.5 bg-gray-50 text-gray-600 font-medium shadow-sm flex items-center justify-between gap-2">
-                     <span className="flex items-center gap-2 truncate">
-                       <User size={14} className="text-gray-400 shrink-0"/> 
-                       {String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent?.id)
-                         ? (currentAgent?.name || 'You')
-                         : (convMeta?.assignedTo || convMeta?.assigned_to ? `Agent #${convMeta?.assignedTo || convMeta?.assigned_to}` : 'Unassigned')}
-                     </span>
-                     {currentAgent?.id && (
-                       <button
-                         type="button"
-                         onClick={() => {
-                           const isMine = String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent.id);
-                           const nextVal = isMine ? null : String(currentAgent.id);
-                           updateConvMeta({ assigned_to: nextVal, assignedTo: nextVal });
-                         }}
-                         className="text-[10px] text-violet-600 hover:underline font-semibold shrink-0"
-                       >
-                         {String(convMeta?.assignedTo || convMeta?.assigned_to || '') === String(currentAgent.id) ? 'Unassign' : 'Assign to me'}
-                       </button>
-                     )}
-                   </div>
+                  <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                    Assigned Agent
+                  </label>
+                  <select
+                    value={String(convMeta?.assignedTo || convMeta?.assigned_to || '')}
+                    onChange={e => {
+                      const nextVal = e.target.value || null;
+                      updateConvMeta({ assigned_to: nextVal, assignedTo: nextVal });
+                    }}
+                    className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400 cursor-pointer"
+                  >
+                    <option value="">Unassigned</option>
+                    {agentsList.map(ag => (
+                      <option key={ag.id} value={String(ag.id)}>
+                        {ag.name}{String(ag.id) === String(currentAgent?.id) ? ' (You)' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+
+                {/* Unified Ticket Fields (Default + Custom in Ticket Fields order, no separator) */}
+                {ticketFields.map(field => {
+                  // System-derived Default fields
+                  if (field.defaultKey === 'sentiment') {
+                    return (
+                      <div key={field.id}>
+                        <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                          {field.label}{field.required && <span className="text-rose-500 ml-0.5">*</span>}
+                        </label>
+                        <div className={`text-xs border rounded-md px-2.5 py-1.5 font-medium flex items-center gap-2 ${
+                          convMeta?.sentiment === 'positive'
+                            ? 'bg-emerald-50/70 border-emerald-200 text-emerald-700'
+                            : convMeta?.sentiment === 'negative'
+                              ? 'bg-rose-50/70 border-rose-200 text-rose-700'
+                              : 'bg-zinc-50 border-zinc-200 text-zinc-600'
+                        }`}>
+                          <span className={`w-2 h-2 rounded-full ${
+                            convMeta?.sentiment === 'positive' ? 'bg-emerald-500' : convMeta?.sentiment === 'negative' ? 'bg-rose-500' : 'bg-zinc-400'
+                          }`} />
+                          {convMeta?.sentiment === 'positive' ? 'Positive Tone' : convMeta?.sentiment === 'negative' ? 'Negative / Urgent' : 'Neutral Tone'}
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (field.defaultKey === 'source') {
+                    const isFb = activeUser?.platform === 'facebook';
+                    return (
+                      <div key={field.id}>
+                        <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                          {field.label}{field.required && <span className="text-rose-500 ml-0.5">*</span>}
+                        </label>
+                        <div className="text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-zinc-50 text-zinc-700 font-medium flex items-center gap-2">
+                          {isFb ? <Globe size={12} className="text-blue-500" /> : <Smartphone size={12} className="text-pink-500" />}
+                          {isFb ? 'Facebook Message' : 'Instagram Message'}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const opts = Array.isArray(field.options) ? field.options
+                    : (typeof field.options === 'string' ? (() => { try { return JSON.parse(field.options); } catch(err) { return []; } })() : []);
+                  const val = ticketFieldValues[field.id] ?? '';
+                  return (
+                    <div key={field.id}>
+                      {field.fieldType !== 'checkbox' && (
+                        <label className="block text-[10.5px] font-semibold text-zinc-500 mb-1.5 uppercase tracking-wide">
+                          {field.label}{field.required && <span className="text-rose-500 ml-0.5">*</span>}
+                        </label>
+                      )}
+                      {field.fieldType === 'dropdown' ? (
+                        <select className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400 cursor-pointer"
+                          value={val} onChange={e => updateTicketFieldValue(field.id, e.target.value)}>
+                          <option value="">--</option>
+                          {opts.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                        </select>
+                      ) : field.fieldType === 'checkbox' ? (
+                        <label className="flex items-center gap-2 cursor-pointer select-none py-0.5">
+                          <input type="checkbox" className="w-4 h-4 rounded border-zinc-300 text-indigo-600 cursor-pointer"
+                            checked={val === 'true' || val === true}
+                            onChange={e => updateTicketFieldValue(field.id, e.target.checked ? 'true' : 'false')} />
+                          <span className="text-xs text-zinc-700 font-medium">
+                            {field.label}{field.required && <span className="text-rose-500 ml-0.5">*</span>}
+                          </span>
+                        </label>
+                      ) : field.fieldType === 'date' ? (
+                        <input type="date" className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400"
+                          value={val} onChange={e => updateTicketFieldValue(field.id, e.target.value)} />
+                      ) : field.fieldType === 'textarea' ? (
+                        <textarea rows={2} className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400 resize-y"
+                          value={val} placeholder="Enter details..."
+                          onChange={e => setTicketFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                          onBlur={e => updateTicketFieldValue(field.id, e.target.value)} />
+                      ) : field.fieldType === 'number' || field.fieldType === 'decimal' ? (
+                        <input type="number" step={field.fieldType === 'decimal' ? 'any' : '1'} className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400"
+                          value={val} placeholder={field.fieldType === 'decimal' ? '0.00' : 'Enter number...'}
+                          onChange={e => setTicketFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                          onBlur={e => updateTicketFieldValue(field.id, e.target.value)} />
+                      ) : (
+                        <input type="text" className="w-full text-xs border border-zinc-200 rounded-md px-2.5 py-1.5 bg-white text-zinc-800 font-medium focus:outline-none focus:border-indigo-400"
+                          value={val} placeholder="Type value..."
+                          onChange={e => setTicketFieldValues(prev => ({ ...prev, [field.id]: e.target.value }))}
+                          onBlur={e => updateTicketFieldValue(field.id, e.target.value)} />
+                      )}
+                    </div>
+                  );
+                })}
 
               </div>
             </div>
